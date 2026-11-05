@@ -1,0 +1,17 @@
+.DS_Store
+._*
+__pycache__/
+/rust/target/
+
+# Packet captures and analysis results
+/analysis/
+*.pcap
+*.pcapng
+*.cap
+*.capture.txt
+*.capture.err
+*.packets.txt
+*.tshark.err
+*.stream.txt
+*.command
+*.exit

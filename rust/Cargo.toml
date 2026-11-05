@@ -1,0 +1,15 @@
+[package]
+name = "wirefish"
+version = "0.1.0"
+edition = "2024"
+autotests = false
+
+[[bin]]
+name = "wirefish"
+path = "src/capture.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
+libc = "0.2"

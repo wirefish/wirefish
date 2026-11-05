@@ -1,0 +1,302 @@
+% !TEX program = xelatex
+% IEEEtran selects ptm before fontspec loads. Use TU metrics during setup.
+\DeclareFontFamily{TU}{ptm}{}
+\DeclareFontShape{TU}{ptm}{m}{n}{<->ssub*lmr/m/n}{}
+\DeclareFontShape{TU}{ptm}{bx}{n}{<->ssub*lmr/bx/n}{}
+\DeclareFontShape{TU}{ptm}{m}{it}{<->ssub*lmr/m/it}{}
+\DeclareFontShape{TU}{ptm}{bx}{it}{<->ssub*lmr/bx/it}{}
+\documentclass[conference]{IEEEtran}
+\usepackage{fontspec}
+\setmainfont[
+  BoldFont=Times New Roman Bold.ttf,
+  ItalicFont=Times New Roman Italic.ttf,
+  BoldItalicFont=Times New Roman Bold Italic.ttf,
+  SmallCapsFont=Times New Roman.ttf
+]{Times New Roman.ttf}
+\usepackage{kotex}
+% Keep Korean upright even in IEEEtran's italic headings.
+\setmainhangulfont[
+  SmallCapsFont=UnBatang.ttf,
+  BoldFont=UnBatangBold.ttf,
+  ItalicFont=UnBatang.ttf,
+  BoldItalicFont=UnBatangBold.ttf
+]{UnBatang.ttf}
+\setsanshangulfont[
+  SmallCapsFont=UnBatang.ttf,
+  BoldFont=UnBatangBold.ttf,
+  ItalicFont=UnBatang.ttf,
+  BoldItalicFont=UnBatangBold.ttf
+]{UnBatang.ttf}
+\usepackage{booktabs,array,graphicx,color,url}
+\usepackage[hidelinks]{hyperref}
+\renewcommand{\abstractname}{초록}
+\renewcommand{\IEEEkeywordsname}{주제어}
+\renewcommand{\refname}{참고문헌}
+\renewcommand{\figurename}{그림}
+\renewcommand{\tablename}{표}
+\renewcommand{\arraystretch}{1.12}
+\definecolor{pybar}{RGB}{34,77,119}
+\definecolor{rsbar}{RGB}{220,128,45}
+\definecolor{grid}{gray}{0.83}
+
+\title{동일한 출력 계약을 갖는 패킷 분석기의 성능 비교\\wirefish Python·Rust 구현 사례 연구}
+\author{\IEEEauthorblockN{정상겸}}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+패킷 분석기는 프레임을 해석한 뒤 목록용 요약이나 계층별 상세 정보를 만든다.
+어느 단계까지 측정하는가에 따라 두 구현의 처리량 차이가 달라진다.
+이 연구에서는 wirefish의 Python과 Rust 구현에 합성 입력 6종과 공개 HTTP 캡처를 제공하고, 모든 프레임의 요약·상세 문자열과 오류를 대조했다.
+각 입력과 작업의 조합을 12쌍씩 측정했다.
+혼합 입력에서 Python 대비 Rust 처리량 비율의 중앙값은 파싱 4.87배, 요약 4.76배, 상세 2.86배였다.
+공개 캡처에서는 각각 5.36배, 5.00배, 3.12배였다.
+각 결과의 신뢰구간과 프로세스 자원 사용량을 제시하고, 단일 장비의 오프라인 평가로 판단할 수 있는 범위를 밝힌다.
+\end{abstract}
+
+\begin{IEEEkeywords}
+패킷 분석, 성능 효율성, 벤치마크, 재현성, Python, Rust
+\end{IEEEkeywords}
+
+\section{서론}
+네트워크 장애를 조사할 때 사용자는 먼저 패킷 목록을 훑고 관심 있는 행을 열어 헤더와 페이로드를 확인한다.
+wirefish는 두 화면에 필요한 정보를 분리해 목록을 채울 때 상세 문자열 생성을 미룬다~\cite{wirefish}.
+이 구조에서 파싱 속도만 알면 목록과 상세 화면의 비용을 설명하기 어렵다.
+
+비교 실험의 실행 환경과 입력 배치가 측정 결과에 영향을 준다는 지적~\cite{mytkowicz,georges,hoefler}을 바탕으로 두 가지 질문을 검토했다.
+첫째, 출력 계약을 고정했을 때 파싱, 요약, 상세의 처리량과 지연, CPU 시간, 메모리 사용량은 어떻게 달라지는가?
+둘째, 크기별 UDP, DNS, 손상 입력, 외부에서 수집된 캡처에서도 혼합 입력과 같은 경향이 나타나는가?
+
+ISO/IEC 25010:2023의 성능 효율성 특성 중 시간 특성과 자원 활용성을 평가했다~\cite{iso}.
+목표 부하나 허용 지연을 정하지 않았으므로 수치의 상대 차이를 보고한다.
+실시간 용량 판정에는 송신 측에서 확인한 입력률과 수신 측의 누락·중복 기록이 필요하다.
+
+\section{비교 대상과 입력 검증}
+\subsection{측정 경계}
+두 구현은 Ethernet 프레임을 읽고 ARP와 IPv4, TCP·UDP·ICMP를 해석한다. 관련 포트에서는 HTTP 첫 줄과 DNS 질의·응답을 표시한다.
+각 구현의 실제 프로그램이 사용하는 다음 세 경로를 별도로 측정했다.
+
+\begin{itemize}
+\item \textbf{파싱}은 상세 출력을 끈 상태로 패킷 객체를 만든다. 주소와 포트 문자열, 요약에 들어갈 프로토콜 설명과 일부 페이로드 변환 비용도 포함한다.
+\item \textbf{요약}은 파싱 후 현지 시각을 포함한 한 줄 문자열을 만든다.
+\item \textbf{상세}는 상세 옵션을 켜고 프레임을 파싱한 뒤 계층별 문자열을 줄바꿈으로 결합한다. 시각을 붙이는 요약 경로는 실행하지 않는다.
+\end{itemize}
+
+프로세스 시작, 입력 파일 읽기, 필터와 통계, 터미널 출력 및 pcap 저장은 처리 시간에서 제외했다.
+Rust는 입력과 산출물에 \texttt{black\_box}를 사용했다.
+Python은 표준 인터프리터에서 실행했다.
+두 구현 모두에서 각 프레임의 결과 객체를 다음 반복까지 보관하지 않았다.
+
+\subsection{입력 구성}
+합성 입력은 고정 시드로 생성하고 워커에 전달한 바이트열의 SHA-256을 기록했다. 혼합, DNS, 손상 입력은 생성 후 한 번 섞고 각 회전에서 같은 순서로 처리했다.
+\begin{itemize}
+\item \textbf{혼합}은 데모 원본 14개를 각각 100번씩 넣은 1,400프레임이다. 같은 원본의 반복은 표본의 다양성을 늘리지 않는다.
+\item \textbf{크기별 UDP}는 64, 512, 1,500바이트별로 주소, 포트, TTL, 페이로드가 달라지는 256프레임씩 구성했다.
+\item \textbf{DNS}는 128프레임이다. 질의·응답을 모두 합쳐 A 레코드가 0, 1, 2, 3, 4개인 프레임은 각각 64, 28, 12, 12, 12개다. 압축 포인터가 있는 CNAME과 A의 조합, AAAA와 TXT 처리도 포함한다.
+\item \textbf{손상}은 Ethernet, ARP, IPv4, TCP, UDP, ICMP, DNS에서 오류가 발생하는 입력을 각각 48개씩 구성했다. 상위 프로토콜 오류가 앞선 길이 검사에서 가려지지 않도록 실제 오류 위치로 분류를 확인했다.
+\item \textbf{공개 캡처}는 Wireshark 예제 \texttt{http.cap}의 Ethernet 프레임 43개다~\cite{sample}. TCP 41개와 UDP 2개의 기록 순서를 유지했다. 이 예제는 합성 입력과 구분해 보고한다.
+\end{itemize}
+
+\subsection{동등성 검사}
+각 프레임에서 요약 전용 파싱과 상세 파싱의 요약 및 오류가 일치하는지 먼저 검사했다.
+이어 두 구현의 요약 문자열, 상세 문자열, 오류 계층과 사유를 바이트 단위로 대조했다. 어느 하나라도 다르면 측정을 중단한다.
+
+공개 캡처로 검사하던 중 밀리초 경계에서 두 구현의 출력이 달라지는 사례를 발견했다.
+예를 들어 Python에서 초 단위의 실수 \texttt{1084443429.324}에 1,000을 곱한 뒤 정수로 자르면 표시해야 할 밀리초보다 1이 작았다.
+가까운 밀리초를 초로 되돌려 원래 시각보다 늦을 때에만 1을 빼도록 수정했다.
+수정 후 공개 캡처의 모든 프레임에서 밀리초 시각과 프로토콜, 양 끝점의 주소와 포트를 \texttt{tcpdump} 출력과 대조했다.
+이 검사가 다른 모든 필드의 정확성까지 보장하지는 않는다.
+
+\begin{table*}[!t]
+\caption{입력별 Python 대비 Rust 처리량 비율. 각 칸은 12쌍의 중앙값과 95\% 신뢰구간이며, 마지막 행은 외부 캡처 결과다.}
+\label{tab:ratios}
+\centering\small
+\begin{tabular*}{0.96\textwidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+입력 & 입력 프레임 수 & 파싱 & 요약 & 상세\\
+\midrule
+혼합 & 1,400 & 4.87 [4.83, 5.07] & 4.76 [4.66, 4.80] & 2.86 [2.82, 2.90]\\
+UDP 64 B & 256 & 3.89 [3.85, 4.00] & 4.02 [3.97, 4.08] & 2.36 [2.34, 2.42]\\
+UDP 512 B & 256 & 4.00 [3.91, 4.07] & 4.04 [3.97, 4.09] & 2.43 [2.38, 2.46]\\
+UDP 1,500 B & 256 & 3.98 [3.92, 4.04] & 4.02 [3.99, 4.12] & 2.42 [2.36, 2.48]\\
+DNS & 128 & 6.92 [6.85, 6.98] & 6.33 [5.95, 6.47] & 4.18 [4.12, 4.22]\\
+손상 & 336 & 8.16 [7.73, 8.24] & 6.04 [5.98, 6.15] & 3.27 [3.23, 3.35]\\
+\midrule
+공개 HTTP 캡처 & 43 & 5.36 [5.23, 5.43] & 5.00 [4.88, 5.08] & 3.12 [3.06, 3.21]\\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\section{실험 설계}
+\subsection{실행 환경과 순서}
+2026년 12월 26일 Apple M5 장비 한 대에서 외부 전원을 연결하고 macOS 27.3.1 arm64, Python 3.13.18, Rust 1.100.1의 release 빌드를 사용했다.
+전원 전환과 잠자기가 기록된 예비 실행은 제외했다. 최종 실행에서는 각 입력을 측정한 뒤 전원 공급원이 시작 시점과 같은지 확인했다. 기본 시간대는 \texttt{TZ=UTC}였다. 각 작업마다 별도 프로세스에서 입력을 읽고 최소 한 회전과 150~ms의 예열을 마쳤다.
+Python은 예열 직후 \texttt{gc.collect()}를 한 번 실행하고 측정 중에는 자동 수집을 유지했다.
+
+입력별로 Rust 예비 측정 시간을 사용해 작업별 반복 횟수를 정했다. 각 작업에서 두 구현이 처리하는 프레임 수는 같으며 최소 10만 개다. 한쪽이라도 본 측정이 150~ms에 미달하면 해당 입력의 측정 묶음을 폐기하고 그 작업의 반복 횟수를 두 배로 늘려 다시 시작한다. 세 번의 시도 안에 조건을 충족하지 못하면 중단한다. 최종 기본 측정에서 채택한 504회 중 최단 시간은 162.5~ms였다.
+구현 실행 순서는 매 쌍마다 바꾸고 세 작업의 여섯 순열을 두 차례씩 배치했다.
+
+\subsection{처리량과 불확실성}
+한 쌍에서 각 구현이 같은 수의 프레임을 처리한 시간을 \(t_{P,i}\), \(t_{R,i}\)라 두면 처리량 비율의 대표값은 다음과 같다.
+\begin{equation}
+ S=\mathrm{median}_{i=1,\ldots,12}(t_{P,i}/t_{R,i}).
+\end{equation}
+1보다 큰 값은 Rust의 처리량이 높음을 뜻한다.
+실험 단위는 구현을 한 번씩 실행한 쌍이다.
+프레임 수를 독립 반복 수로 세지 않았다.
+
+쌍 비율을 정렬한 뒤 양쪽 꼬리 확률이 각각 2.5\% 이하인 부호검정의 순서통계량으로 구간을 구성했다.
+12쌍에서는 세 번째부터 열 번째 값까지다.
+독립적이고 같은 연속분포를 따르는 쌍을 가정할 때 포함 확률은
+\(1-2(1+12+66)/2^{12}\simeq96.14\%\)로, 명목 95\%에 대해 보수적이다.
+구간은 각 조건을 개별적으로 해석하는 데 사용한다.
+
+\subsection{지연과 자원 사용량}
+프레임별 지연은 처리량 측정을 마친 뒤 별도로 수집했다.
+2만 프레임을 목표로 전체 입력 회전 단위로 올림했다.
+원시 P50, P95, P99에서 같은 프로세스의 연속 시계 읽기 10만 쌍의 평균 간격을 각각 차감하고 음수는 0으로 제한했다.
+이 보정으로 시계 눈금에 따른 반올림 오차나 계측에 따른 실행 경로 변화를 모두 제거할 수는 없다.
+
+CPU 시간은 프로세스 CPU 시계로 측정해 100만 프레임 기준으로 환산했다.
+입력 적재 전과 처리량 측정 직후에 \texttt{ru\_maxrss}를 읽었다.
+각 실행에서 두 최댓값의 차이를 먼저 구하고 그 차이들의 중앙값을 보고했다.
+프로세스가 시작된 이래의 최대 상주 메모리에는 런타임, 적재한 입력과 예열 비용이 함께 들어간다.
+
+\begin{figure}[!t]
+\centering\footnotesize
+\setlength{\unitlength}{0.004\columnwidth}
+\begin{picture}(250,118)
+\put(0,109){\makebox(0,0)[l]{처리량 (만 프레임/초)}}
+\put(148,106){\color{pybar}\rule{9\unitlength}{6\unitlength}}
+\put(161,109){\makebox(0,0)[l]{Python}}
+\put(206,106){\color{rsbar}\rule{9\unitlength}{6\unitlength}}
+\put(219,109){\makebox(0,0)[l]{Rust}}
+\put(40,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(40,6){\makebox(0,0){0}}
+\put(88,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(88,6){\makebox(0,0){75}}
+\put(136,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(136,6){\makebox(0,0){150}}
+\put(184,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(184,6){\makebox(0,0){225}}
+\put(232,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(232,6){\makebox(0,0){300}}
+\put(34,88){\makebox(0,0)[r]{파싱}}
+\put(40,89){\color{pybar}\rule{29.62\unitlength}{8\unitlength}}\put(72.62,93){\makebox(0,0)[l]{46.3}}
+\put(40,79){\color{rsbar}\rule{143.91\unitlength}{8\unitlength}}\put(186.91,83){\makebox(0,0)[l]{224.9}}
+\put(34,58){\makebox(0,0)[r]{요약}}
+\put(40,59){\color{pybar}\rule{20.99\unitlength}{8\unitlength}}\put(63.99,63){\makebox(0,0)[l]{32.8}}
+\put(40,49){\color{rsbar}\rule{99.46\unitlength}{8\unitlength}}\put(142.46,53){\makebox(0,0)[l]{155.4}}
+\put(34,28){\makebox(0,0)[r]{상세}}
+\put(40,29){\color{pybar}\rule{19.99\unitlength}{8\unitlength}}\put(62.99,33){\makebox(0,0)[l]{31.2}}
+\put(40,19){\color{rsbar}\rule{56.85\unitlength}{8\unitlength}}\put(99.85,23){\makebox(0,0)[l]{88.8}}
+\end{picture}
+\caption{통제된 조건(\texttt{TZ=UTC}, 12쌍)에서 혼합 입력의 작업별 처리량 중앙값. 위쪽 막대는 Python, 아래쪽 막대는 Rust다.}
+\label{fig:fps}
+\end{figure}
+
+\section{결과와 해석}
+\subsection{작업 범위의 영향}
+표~\ref{tab:ratios}와 그림~\ref{fig:fps}는 작업별 처리량 차이를 보여 준다.
+혼합 입력에서 각 구현이 한 회차에 처리한 프레임 수는 파싱 448,000개, 요약 296,800개, 상세 169,400개였다.
+파싱에서 상세로 바꾸면 Python의 처리량은 32.5\%, Rust는 60.5\% 줄었다.
+상세 경로에는 계층별 문자열 포맷, 16진수 변환과 최종 문자열 결합이 포함된다.
+동적 할당과 포맷 비용이 상대 격차의 감소에 기여했을 가능성이 있다.
+각 비용을 분리하려면 같은 입력에서 할당과 포맷 단계를 개별적으로 바꿔 측정해야 한다.
+
+\begin{table}[!t]
+\caption{혼합 입력의 처리량과 지연. 처리량과 사분위범위(IQR)는 천 프레임/초, 보정 지연은 $\mu$s 단위다.}
+\label{tab:latency}
+\centering\footnotesize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llrrrrr@{}}
+\toprule
+작업 & 구현 & 처리량 & IQR & P50 & P95 & P99\\
+\midrule
+파싱 & Python & 462.7 & 6.0 & 2.019 & 5.206 & 5.436\\
+ & Rust & 2,248.7 & 119.1 & 0.404 & 0.862 & 0.904\\
+요약 & Python & 328.0 & 2.7 & 2.935 & 6.123 & 6.396\\
+ & Rust & 1,554.1 & 50.7 & 0.612 & 1.029 & 1.112\\
+상세 & Python & 312.4 & 3.0 & 3.103 & 6.311 & 6.686\\
+ & Rust & 888.2 & 22.2 & 1.153 & 1.654 & 1.779\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{table}[!t]
+\caption{혼합 입력의 CPU 시간과 최대 상주 메모리. CPU는 초/100만 프레임, RSS는 MiB 단위다.}
+\label{tab:resources}
+\centering\footnotesize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llrrrr@{}}
+\toprule
+작업 & 구현 & CPU & 기준 RSS & 최대 RSS & 증가량\\
+\midrule
+파싱 & Python & 2.160 & 21.30 & 21.74 & 0.38\\
+ & Rust & 0.445 & 5.30 & 5.91 & 0.61\\
+요약 & Python & 3.047 & 21.35 & 21.80 & 0.43\\
+ & Rust & 0.643 & 5.30 & 5.95 & 0.66\\
+상세 & Python & 3.199 & 21.30 & 21.75 & 0.39\\
+ & Rust & 1.125 & 5.30 & 6.05 & 0.75\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\subsection{입력 구성의 영향}
+두 구현은 일반 UDP에서 페이로드의 처음 16바이트까지만 16진수로 변환한다.
+실험한 세 길이에서 파싱 비율은 3.89배에서 4.00배 사이였다.
+DNS의 이름 순회와 압축 포인터 처리, 손상 프레임의 오류 처리는 일반 UDP와 실행 경로가 다르다.
+DNS 파싱의 비율은 6.92배, 손상 입력은 8.16배였다.
+손상 입력은 각 오류를 같은 비중으로 넣었기 때문에 실제 망의 오류 빈도를 추정하는 자료로 쓸 수 없다.
+공개 캡처에서의 상세 처리량 비율은 3.12배였다. 이 캡처는 소수의 HTTP 통신에 집중되어 있다.
+
+\subsection{지연과 메모리}
+표~\ref{tab:latency}에서 혼합 입력의 상세 P99는 Python 6.686~$\mu$s, Rust 1.779~$\mu$s였다.
+표~\ref{tab:resources}의 파싱 최대 RSS는 각각 21.74와 5.91~MiB였다.
+입력을 읽기 전부터 기준 RSS가 달랐고, Python은 개별 바이트 객체와 목록을, Rust는 연속 버퍼와 인덱스를 보관했다.
+파싱에서 실행별 RSS 증가량의 중앙값은 Python 0.38~MiB, Rust 0.61~MiB였다.
+표의 기준 RSS와 최대 RSS는 별도로 구한 중앙값이다. 이 두 값의 차이는 증가량 열과 다를 수 있다.
+따라서 최대 RSS가 작은 구현에서 파서 자체의 할당량도 그만큼 작다고 결론지을 수 없다.
+
+\subsection{시간대 대조}
+기본 측정 후 혼합 입력에서 시간대만 \texttt{UTC0}으로 지정해 같은 절차를 반복했다.
+요약 비율은 \texttt{UTC}에서 4.76배, \texttt{UTC0}에서 5.00배였다.
+Python은 가능한 경우 \texttt{ZoneInfo} 객체를 재사용하고, 그 외에는 시스템의 현지 시각 변환을 사용한다.
+요약 비율의 95\% 신뢰구간은 UTC에서 [4.66, 4.80], UTC0에서 [4.94, 5.05]였다.
+두 설정의 실행 시점도 달랐으므로 차이를 전부 시간대의 효과로 해석하기는 어렵다.
+과거 실행의 운영체제 알림 상태와 시간대 파일 접근을 직접 추적한 기록이 없어 당시 성능 변동의 원인은 확정하지 않았다.
+
+\subsection{비교 결과를 읽을 때의 주의점}
+프레임별 지연 분포에는 처리 비용이 다른 여러 종류의 패킷이 섞여 있다.
+예를 들어 DNS 질의와 응답을 한 개씩 번갈아 처리하면 처리 시간이 겹치지 않는 두 집단의 경계에 중앙값이 위치할 수 있다.
+느린 표본 몇 개가 순서를 바꾸는 것만으로도 P50이 크게 달라질 수 있다.
+중앙값이 평균보다 크다는 사실만으로 계측 오류를 판정할 수는 없다.
+이번 실험은 입력별 분포를 고정한 상태에서 처리량과 지연 백분위수를 함께 보고했다.
+
+\newpage
+\section{타당성의 한계와 재현 절차}
+작업과 구현의 순서를 바꿔 측정했지만 CPU 주파수, 발열, 백그라운드 작업과 실행 간 상관은 남을 수 있다.
+각 신뢰구간은 한 장비에서의 반복 변동을 나타낸다.
+다른 장비나 다른 입력으로 옮겼을 때의 변동, 여러 조건을 동시에 비교할 때의 불확실성은 포함하지 않는다.
+
+저장소의 측정 스크립트와 집계 스크립트는 같은 통계 함수를 사용한다~\cite{wirefish}.
+원자료에서 재계산한 값이 저장된 통계와 일치하는지 확인할 수 있다.
+측정 JSON에는 소스와 입력의 해시, 실행 환경, 반복 수, 회차별 시간과 자원 측정치가 들어 있다.
+공개 예제의 다운로드 경로와 파일 해시, 논문과 같은 설정의 실행 명령을 검증 문서에 기록했다.
+
+\subsection{재현 시 확인할 항목}
+\begin{enumerate}
+\item 먼저 입력 해시와 오류 위치별 개수를 확인한다. 손상 프레임의 경우 의도한 계층의 오류에 도달했는지 검사한다.
+\item 같은 입력에 대해 요약, 상세 문자열, 오류를 대조한 뒤에만 속도를 비교한다. 비교 대상과 독립적인 도구로도 필드를 확인한다.
+\item 측정 구간과 입력 적재 구간을 구분하고 각 쌍이 실제로 처리한 프레임 수와 실행 시간을 확인한다.
+\item 각 쌍의 비율을 먼저 구해 중앙값과 신뢰구간을 계산한다. 구현별 처리량 중앙값을 나눈 값과 구분한다.
+\end{enumerate}
+
+\section{결론}
+이번 오프라인 실험의 21개 조건에서 Rust 구현의 처리량 중앙값이 더 높았다. CPU 시간과 최대 RSS, 세 지연 백분위수의 중앙값도 Rust에서 더 작았다.
+혼합 입력과 공개 캡처에서는 모두 파싱보다 상세 문자열을 생성할 때 두 구현의 처리량 격차가 작았다.
+이 결과는 두 구현의 자료 구조와 라이브러리 선택을 포함한다.
+실시간 수신 용량을 확인하려면 외부 입력률을 단계적으로 높이면서 누락과 중복을 독립적으로 집계해야 한다.
+
+\begin{thebibliography}{6}\raggedright
+\bibitem{wirefish} wirefish, \emph{wirefish}, GitHub. [Online]. Available: \url{https://github.com/wirefish/wirefish}
+\bibitem{iso} \emph{Systems and software engineering---Systems and software Quality Requirements and Evaluation (SQuaRE)---Product quality model}, ISO/IEC 25010:2023, 2nd ed., Nov. 2023.
+\bibitem{mytkowicz} T. Mytkowicz, A. Diwan, M. Hauswirth, and P. F. Sweeney, ``Producing wrong data without doing anything obviously wrong!,'' in \emph{Proc. 14th Int. Conf. Archit. Support Program. Lang. Oper. Syst. (ASPLOS '09)}, Mar. 2009, pp. 265--276.
+\bibitem{georges} A. Georges, D. Buytaert, and L. Eeckhout, ``Statistically rigorous Java performance evaluation,'' in \emph{Proc. 22nd Annu. ACM SIGPLAN Conf. Object-Oriented Program., Syst., Lang., Appl. (OOPSLA '07)}, Oct. 2007, pp. 57--76.
+\bibitem{hoefler} T. Hoefler and R. Belli, ``Scientific benchmarking of parallel computing systems: Twelve ways to tell the masses when reporting performance results,'' in \emph{Proc. Int. Conf. High Perform. Comput., Netw., Storage Anal. (SC '15)}, Nov. 2015, Art. no. 73, pp. 1--12.
+\bibitem{sample} Wireshark, \emph{SampleCaptures, http.cap}, \url{https://wiki.wireshark.org/SampleCaptures}.
+\end{thebibliography}
+\end{document}

@@ -1,0 +1,17 @@
+[tools]
+uv = "0.13.14"
+
+[tasks.build]
+run = "cargo build --manifest-path rust/Cargo.toml --release --locked"
+
+[tasks.test]
+description = "Python과 Rust 오프라인 자체 검사"
+run = "uv run --isolated bash scripts/verify.sh --all --offline"
+
+[tasks.docs]
+description = "문서 구조와 링크 검사"
+run = "uv run --isolated python .github/scripts/check_docs.py"
+
+[tasks.check]
+description = "기본 검사"
+run = [{ task = "test" }, { task = "docs" }]

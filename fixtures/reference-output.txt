@@ -1,0 +1,79 @@
+ARP   aa:bb:cc:dd:ee:ff → 00:00:00:00:00:00   request  who-has  192.168.0.1
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0806
+  [ARP]  aa:bb:cc:dd:ee:ff → 00:00:00:00:00:00   opcode=1  192.168.0.5 → 192.168.0.1
+
+ARP   11:22:33:44:55:66 → aa:bb:cc:dd:ee:ff   reply  192.168.0.1  is-at  11:22:33:44:55:66
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0806
+  [ARP]  11:22:33:44:55:66 → aa:bb:cc:dd:ee:ff   opcode=2  192.168.0.1 → 192.168.0.5
+
+IPv4  192.168.0.5:53001 → 8.8.8.8:53   UDP  len=0  DNS id=0x1234  flags=0x0100  qd=1  example.com  qtype=1  answers=-
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  192.168.0.5 → 8.8.8.8   ttl=64  proto=17  len=57  id=0x1c46
+    [UDP]  53001 → 53   len=37
+      [DNS]  id=0x1234  flags=0x0100  qd=1  example.com  qtype=1  answers=-
+        [Wire]  hex=123401000001000000000000076578616d706c6503636f6d0000010001
+
+IPv4  8.8.8.8:53 → 192.168.0.5:53001   UDP  len=0  DNS id=0x1234  flags=0x8180  qd=1  example.com  qtype=1  answers=93.184.216.34,93.184.216.35
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  8.8.8.8 → 192.168.0.5   ttl=64  proto=17  len=89  id=0x1c46
+    [UDP]  53 → 53001   len=69
+      [DNS]  id=0x1234  flags=0x8180  qd=1  example.com  qtype=1  answers=93.184.216.34,93.184.216.35
+        [Wire]  hex=123481800001000200000000076578616d706c6503636f6d0000010001c00c000100010000003c00045db8d822c00c000100010000003c00045db8d823
+
+IPv4  192.168.0.5:52134 → 93.184.216.34:80   TCP  [SYN]  len=0
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  192.168.0.5 → 93.184.216.34   ttl=64  proto=6  len=40  id=0x1c46
+    [TCP]  52134 → 80   seq=1234567  flags=SYN  win=64240  ack=0
+
+IPv4  93.184.216.34:80 → 192.168.0.5:52134   TCP  [SYN,ACK]  len=0
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  93.184.216.34 → 192.168.0.5   ttl=64  proto=6  len=40  id=0x1c46
+    [TCP]  80 → 52134   seq=1234567  flags=SYN,ACK  win=64240  ack=1234568
+
+IPv4  192.168.0.5:52134 → 93.184.216.34:80   TCP  [PSH,ACK]  len=43  HTTP GET /index.html HTTP/1.1
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  192.168.0.5 → 93.184.216.34   ttl=64  proto=6  len=109  id=0x1c46
+    [TCP]  52134 → 80   seq=1234567  flags=PSH,ACK  win=64240  ack=1234568
+      [HTTP]  GET /index.html HTTP/1.1
+
+IPv4  93.184.216.34:80 → 192.168.0.5:52134   TCP  [PSH,ACK]  len=61  HTTP HTTP/1.1 200 OK
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  93.184.216.34 → 192.168.0.5   ttl=64  proto=6  len=118  id=0x1c46
+    [TCP]  80 → 52134   seq=1234567  flags=PSH,ACK  win=64240  ack=1234638
+      [HTTP]  HTTP/1.1 200 OK
+
+IPv4  192.168.0.5:52140 → 93.184.216.34:443   TCP  [PSH,ACK]  len=21  TLS encrypted
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  192.168.0.5 → 93.184.216.34   ttl=64  proto=6  len=61  id=0x1c46
+    [TCP]  52140 → 443   seq=1234567  flags=PSH,ACK  win=64240  ack=778899
+      [TLS]  encrypted
+
+IPv4  192.168.0.5 → 8.8.8.8   ICMP  type=8  id=0x0042 seq=1  len=16  hex=6162636465666768696a6b6c6d6e6f70
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  192.168.0.5 → 8.8.8.8   ttl=64  proto=1  len=44  id=0x1c46
+    [ICMP]  type=8  code=0  csum=0x4d5a  id=0x0042  seq=1
+      [Payload]  hex=6162636465666768696a6b6c6d6e6f70
+
+IPv4  8.8.8.8 → 192.168.0.5   ICMP  type=0  id=0x0042 seq=1  len=16  hex=6162636465666768696a6b6c6d6e6f70
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  8.8.8.8 → 192.168.0.5   ttl=64  proto=1  len=44  id=0x1c46
+    [ICMP]  type=0  code=0  csum=0x555a  id=0x0042  seq=1
+      [Payload]  hex=6162636465666768696a6b6c6d6e6f70
+
+IPv4  192.168.0.1 → 192.168.0.5   ICMP  type=11  orig=192.168.0.5→8.8.8.8:33434  len=28  hex=4500002c1c46000001110000c0a80005
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  192.168.0.1 → 192.168.0.5   ttl=64  proto=1  len=56  id=0x1c46
+    [ICMP]  type=11  code=0  csum=0x1a2b
+      [Quoted]  192.168.0.5 → 8.8.8.8   ttl=1  proto=17  id=0x1c46  51001 → 33434
+      [Payload]  hex=4500002c1c46000001110000c0a80005
+
+IPv4  8.8.8.8 → 192.168.0.5   ICMP  type=3  orig=192.168.0.5→8.8.8.8:33435  len=28  hex=4500002c1c46000002110000c0a80005
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [IPv4]  8.8.8.8 → 192.168.0.5   ttl=64  proto=1  len=56  id=0x1c46
+    [ICMP]  type=3  code=3  csum=0x3c4d
+      [Quoted]  192.168.0.5 → 8.8.8.8   ttl=2  proto=17  id=0x1c46  51002 → 33435
+      [Payload]  hex=4500002c1c46000002110000c0a80005
+
+other aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   malformed=ipv4
+[Ethernet]  aa:bb:cc:dd:ee:ff → 11:22:33:44:55:66   type=0x0800
+  [Malformed]  ipv4

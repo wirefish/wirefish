@@ -1,0 +1,354 @@
+% !TEX program = xelatex
+% IEEEtran selects ptm before fontspec loads. Use TU metrics during setup.
+\DeclareFontFamily{TU}{ptm}{}
+\DeclareFontShape{TU}{ptm}{m}{n}{<->ssub*lmr/m/n}{}
+\DeclareFontShape{TU}{ptm}{bx}{n}{<->ssub*lmr/bx/n}{}
+\DeclareFontShape{TU}{ptm}{m}{it}{<->ssub*lmr/m/it}{}
+\DeclareFontShape{TU}{ptm}{bx}{it}{<->ssub*lmr/bx/it}{}
+\documentclass[conference]{IEEEtran}
+\usepackage{fontspec}
+\setmainfont[
+  BoldFont=Times New Roman Bold.ttf,
+  ItalicFont=Times New Roman Italic.ttf,
+  BoldItalicFont=Times New Roman Bold Italic.ttf,
+  SmallCapsFont=Times New Roman.ttf
+]{Times New Roman.ttf}
+\usepackage{kotex}
+% Keep Korean upright even in IEEEtran's italic headings.
+\setmainhangulfont[
+  SmallCapsFont=UnBatang.ttf,
+  BoldFont=UnBatangBold.ttf,
+  ItalicFont=UnBatang.ttf,
+  BoldItalicFont=UnBatangBold.ttf
+]{UnBatang.ttf}
+\setsanshangulfont[
+  SmallCapsFont=UnBatang.ttf,
+  BoldFont=UnBatangBold.ttf,
+  ItalicFont=UnBatang.ttf,
+  BoldItalicFont=UnBatangBold.ttf
+]{UnBatang.ttf}
+\usepackage{booktabs,array,graphicx,color,url}
+\usepackage[hidelinks]{hyperref}
+\renewcommand{\abstractname}{초록}
+\renewcommand{\IEEEkeywordsname}{주제어}
+\renewcommand{\refname}{참고문헌}
+\renewcommand{\figurename}{그림}
+\renewcommand{\tablename}{표}
+\renewcommand{\arraystretch}{1.12}
+\definecolor{pybar}{RGB}{34,77,119}
+\definecolor{rsbar}{RGB}{220,128,45}
+\definecolor{grid}{gray}{0.83}
+
+\title{패킷 분석기 성능 비교에서의 벤치마크 왜곡 규명과 통제:\\wirefish Python·Rust 구현 사례 연구}
+\author{\IEEEauthorblockN{정상겸}}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+동일한 프로토콜 명세를 구현한 두 언어의 패킷 분석기를 비교할 때 파싱 속도만 재거나 환경·코퍼스·계측 편향을 통제하지 않으면 성능 격차가 수 배에서 수십 배까지 왜곡될 수 있다.
+이 연구에서는 ISO/IEC 25010:2023 성능 효율성 모형에 따라 패킷 분석기 wirefish의 Python 구현과 Rust 구현을 비교하며 네 범주의 벤치마크 왜곡 요인(OS 시간대 재로딩, 코퍼스 편향, 시계 해상도와 하네스 계측 오차, 출력 범위 누락)을 찾아내고 통제 방안을 설계했다.
+초기 측정에서 \texttt{TZ=UTC} 설정만으로 요약 처리량 비율이 4.77배에서 75.79배로 뛴 원인은 macOS libc의 \texttt{localtime\_r}과 \texttt{strftime}이 \texttt{notifyd} 확인에 실패할 때마다 zoneinfo 파일을 다시 읽는 데 있었다.
+Python 요약 경로를 표준 라이브러리 \texttt{zoneinfo} 캐시와 직접 포맷으로 고치자 \texttt{TZ=UTC0}(5.45배)과 \texttt{TZ=UTC}(5.40배)의 격차가 사라졌다.
+2프레임 DNS 입력의 이봉(bimodal) P50 절벽, L2/L3 조기 실패에 100\% 쏠린 절단 입력, 41~ns 시계 눈금의 0~ns 붕괴, 초단기 실행 변동까지 함께 교정한 결과 혼합 입력에서 Python 대비 Rust의 처리량 비율은 파싱 5.97배, 요약 5.37배, 상세 3.30배로 수렴했다.
+끝으로 상세 출력에서 Rust의 우위가 줄어드는 힙 할당·문자열 포맷 비용을 분석하고 오프라인 패킷 분석기 비교에 쓸 수 있는 벤치마크 점검표를 정리한다.
+\end{abstract}
+
+\begin{IEEEkeywords}
+패킷 분석, 벤치마크 왜곡, 측정 타당성, 성능 효율성, Python, Rust
+\end{IEEEkeywords}
+
+\section{서론}
+네트워크 장애를 조사할 때는 패킷 목록에서 의심스러운 프레임을 고른 뒤 특정 프레임의 계층별 필드와 페이로드를 자세히 확인한다.
+실제 패킷 분석기의 처리 비용은 원시 바이트를 구조체로 해석하는 파싱 단계에서 끝나지 않는다.
+목록에 띄울 한 줄 요약과 상세 화면에 표시할 계층별 문자열을 만드는 비용까지 함께 든다.
+
+시스템 성능 비교에서는 사소해 보이는 실행 환경, 입력 배치, 계측 방식의 차이가 측정값을 크게 뒤틀 수 있음이 거듭 보고되었다~\cite{mytkowicz,georges,hoefler}.
+언어 간 비교에서 이런 왜곡 요인을 걸러내지 못하면 운영체제 라이브러리의 우연한 경로 차이나 코퍼스 편향을 언어 자체의 성능 차이로 잘못 해석하기 쉽다.
+
+wirefish는 같은 Ethernet 프레임을 해석해 바이트 단위까지 동일한 요약·상세 출력과 오류 결과를 내는 Python 구현과 Rust 구현을 함께 유지한다~\cite{wirefish}.
+두 구현 모두 요약 전용 경로와 상세 출력 경로를 나누어 두어 동일 계약 아래에서 벤치마크 왜곡의 영향을 분리해 따지기에 알맞다.
+이 연구는 세 가지 연구 질문(RQ)을 검토한다.
+
+\begin{itemize}
+\item \textbf{RQ1 (왜곡 규명)}: 동일 계약 패킷 분석기를 비교할 때 어떤 환경·코퍼스·계측 왜곡이 나타나며 처리량 비율과 백분위수 지연을 얼마나 왜곡하는가?
+\item \textbf{RQ2 (출력 범위와 비용 구조)}: 왜곡을 통제한 뒤 파싱·요약·상세 작업별 처리량, 순수 지연, CPU 시간, 메모리 사용량은 어떻게 달라지며 왜 상세 출력에서 언어 간 격차가 줄어드는가?
+\item \textbf{RQ3 (입력 구성의 영향)}: 프레임 길이, 프로토콜 복잡도(DNS), 전 계층 손상 분포가 두 구현의 성능 효율성 비율에 어떤 영향을 주는가?
+\end{itemize}
+
+이 논문의 기여는 세 가지다.
+먼저 Python·Rust 패킷 분석기 비교에서 실제로 마주친 네 범주의 벤치마크 왜곡을 분류하고 macOS \texttt{TZ=UTC} 75.8배 왜곡의 libc 내부 원인을 밝혀 바로잡는다.
+다음으로 코퍼스 다양화, 시간 기반 예열·측정 보정, 균형 순열, 시계 평균 오버헤드 차감을 묶은 대칭 오프라인 벤치마크 절차를 구성해 ISO/IEC 25010:2023 기준의 비교 결과를 제시한다.
+끝으로 상세 문자열을 만들 때 Rust의 성능 저하폭이 커지는 이유를 코드 수준에서 해석하고 후속 평가에 그대로 활용할 벤치마크 점검표를 정리한다.
+
+\section{벤치마크 왜곡 요인과 통제 설계}
+성능 측정에서 관측되는 차이는 실제 구현의 차이와 측정 편향(measurement bias)이 합쳐진 값이다~\cite{mytkowicz}.
+표~\ref{tab:taxonomy}은 wirefish 초기 벤치마크에서 드러난 네 범주의 왜곡 요인과 원인, 이번 연구에서 적용한 통제 기법을 정리한다.
+
+\begin{table*}[!t]
+\caption{오프라인 패킷 분석기 비교에서 식별한 벤치마크 왜곡 요인과 통제 기법}
+\label{tab:taxonomy}
+\centering\footnotesize
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}p{0.13\textwidth}p{0.25\textwidth}p{0.31\textwidth}p{0.25\textwidth}@{}}
+\toprule
+왜곡 범주 & 관측 증상 & 근본 원인 & 적용한 통제 기법\\
+\midrule
+OS·환경~\cite{mytkowicz} &
+\texttt{TZ=UTC}에서 Python 요약이 16배 급감(\(S\): 4.77\(\to\)75.79배); 고정 시각 상수 편향 &
+macOS libc \texttt{localtime\_r}/\texttt{strftime}의 \texttt{notifyd} 실패 시 zoneinfo 매 호출 재로딩; 상수 \texttt{int} 시각 전달 &
+Python \texttt{zoneinfo.ZoneInfo} 캐시 + 직접 포맷; 프레임별 증가 밀리초 시각(\texttt{float}/\texttt{Duration}) 전달\\
+\addlinespace[3pt]
+코퍼스 설계 &
+DNS P50이 평균보다 +24.5\% 역전; 절단 입력의 L4/L7 실패율 0\%; 소규모 고정 순환 암기 &
+DNS 2프레임 이봉 분포의 경계 붕괴; \texttt{raw[:n]}이 IPv4 길이 검사에서 조기 차단; 14프레임 순환의 분기 예측 암기 &
+DNS 128프레임 다양화; 7계층 균등 손상 336프레임; 혼합 1,400프레임·UDP 256프레임 결정적 셔플\\
+\addlinespace[3pt]
+계측·시계~\cite{hoefler} &
+Rust 시계 간격 중앙값 0~ns 붕괴; P50 > 평균; Python 래퍼 오버헤드(+4\%) &
+24~MHz(41.67~ns) 양자화 시계의 단발 중앙값; 지연 배열 동적 확장; 매 프레임 모드 문자열 분기·클로저 호출 &
+10만 회 연속 호출 평균 오버헤드와 최소 눈금 분리 계측·차감; 모드별 전용 루프 및 지연 배열 사전 할당\\
+\addlinespace[3pt]
+실행·자원~\cite{georges} &
+Rust 절단 파싱 6.7~ms 초단기 실행(+27\% 편차); 모드 순서 고정; CPU 타이머 불일치 &
+1회전 고정 예열과 고정 프레임 수; \texttt{parse\(\to\)summary\(\to\)verbose} 고정 순서; \texttt{process\_time\_ns} vs \texttt{getrusage} &
+150~ms 시간 기반 예열 + \texttt{gc.collect()}; 빠른 구현 기준 150~ms 보정; 6쌍 구현·모드 완전 균형 순열; \texttt{CLOCK\_PROCESS\_CPUTIME\_ID} 통일\\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\subsection{평가 범위와 지표}
+ISO/IEC 25010:2023은 성능 효율성을 시간 특성(time behaviour), 자원 활용성(resource utilization), 용량(capacity)으로 구분한다~\cite{iso}.
+이 연구에서는 시간 특성을 초당 처리 프레임 수(중앙값과 사분위수 범위 IQR)와 시계 오버헤드를 뺀 순수 프레임별 처리 시간의 50, 95, 99백분위수로 평가했다.
+자원 활용성은 100만 프레임당 CPU 시간과 프로세스의 기준·최대 상주 메모리(baseline/peak RSS)로 쟀다.
+실시간 수신 용량은 외부 트래픽 생성기와 독립 계수 환경이 있어야 하므로 오프라인 평가 범위에서 제외했다.
+
+\subsection{입력 코퍼스와 작업 정의}
+합성 입력은 모두 고정 시드로 만들어 SHA-256 다이제스트와 함께 기록해 재현성을 확보했다.
+\begin{itemize}
+\item \textbf{혼합(\texttt{demo})}: 공통 데모 프레임 14종을 각 100개씩 늘려 고정 시드로 셔플한 1,400프레임(97.2~KiB)이다. 원본의 프로토콜 비율은 유지하면서 14프레임 짧은 순환 주기를 깨뜨린다.
+\item \textbf{크기별 UDP(\texttt{udp-64/512/1500})}: 주소, 포트, TTL, 의사난수 페이로드를 달리한 각 256프레임이다. \texttt{udp-1500}은 384~KiB로 Apple Silicon L1 데이터 캐시(128~KiB)를 넘긴다.
+\item \textbf{DNS(\texttt{dns})}: 다중 라벨 질의, 1--4개 A 응답, CNAME+A 압축 포인터, AAAA/TXT 비-A 레코드 건너뛰기, 빈 응답과 이스케이프 라벨을 고르게 섞은 128프레임이다.
+\item \textbf{절단(\texttt{truncated})}: Ethernet, ARP, IPv4, TCP, UDP, ICMP, DNS 일곱 계층의 손상 프레임을 각 48개씩 총 336프레임으로 균등하게 모아 셔플했다.
+\end{itemize}
+
+모든 프레임에는 고정 상수 대신 밀리초 단위로 커지는 시각을 붙여 이진 입력 파일로 넘겼다.
+작업은 파싱 단독(\texttt{parse}), 파싱 후 한 줄 요약 생성(\texttt{summary}), 상세 파싱 후 계층별 문자열 결합(\texttt{verbose})의 세 독립 경로로 나누었다.
+측정에 앞서 전 프레임의 요약 문자열, 상세 계층 문자열, 오류 계층과 사유가 두 구현에서 바이트 단위까지 일치하는지 확인했다.
+프로세스 시작, 파일 적재, 터미널 출력과 pcap 쓰기 I/O는 측정 구간에서 뺐다.
+
+\subsection{실행 통제와 통계 집계}
+실험은 macOS 27.2.1 arm64 장비 한 대에서 Python 3.13.18과 Rust 1.100.1(release)로 진행했다.
+정상 상태에 이르도록 각 측정은 모드별 독립 프로세스에서 최소 1회전과 150~ms 이상의 시간 기반 예열을 거친다~\cite{georges}.
+Python은 예열 직후 \texttt{gc.collect()}로 앞선 객체를 정리하되 측정 중 GC는 켜 두었다.
+빠른 구현(Rust)이 수 ms 만에 끝나는 편향을 피하려고 각 입력·모드 조합마다 Rust 실행 시간이 최소 150~ms를 넘도록 회전 수를 미리 맞춘 뒤 Python과 Rust 모두 같은 프레임 수 \(N\)을 처리하게 했다.
+
+실행 순서에 따른 발열 변동이나 캐시·스케줄러 편향을 상쇄하기 위해~\cite{mytkowicz} 6쌍의 반복에서 매회 구현 실행 순서(Python 우선/Rust 우선)를 바꾸고 세 작업의 6가지 순열을 모두 한 번씩 배치했다.
+회차 \(i\)에서 같은 프레임 수를 처리하는 데 걸린 시간을 각각 \(t_{P,i}\), \(t_{R,i}\)라 할 때 처리량 비율 \(S\)는 회차별 쌍 비율의 중앙값이다.
+\begin{equation}
+ S = \mathrm{median}_{i=1,\ldots,6}\left(t_{P,i}/t_{R,i}\right).
+\end{equation}
+비모수 대표값과 산포를 함께 보고하라는 권고에 따라~\cite{hoefler} \(S\)의 최솟값·최댓값과 처리량의 IQR을 나란히 제시했다.
+
+CPU 시간은 두 구현 모두 POSIX \texttt{CLOCK\_PROCESS\_CPUTIME\_ID}로 통일해 100만 프레임 기준으로 환산했다.
+Rust 워커는 모든 프레임을 단일 연속 버퍼에 담아 프레임별 힙 단편화를 없앴다.
+두 구현 모두 입력 적재 직전 기준 RSS와 처리량 측정 직후 최대 RSS를 따로 기록했다.
+프레임별 지연은 사전 할당 버퍼를 쓰는 별도 반복에서 쟀다.
+같은 프로세스에서 10만 회 연속 시계 호출의 평균 오버헤드(\(\bar{c}\))와 최소 양의 눈금(\(\delta_{\min}\))을 측정해 원시 백분위수에서 \(\bar{c}\)를 뺀 순수 지연(\(\max(0, q_{\mathrm{raw}} - \bar{c})\))을 보고했다.
+
+\section{주요 왜곡 요인의 원인 분석과 통제 효과}
+표~\ref{tab:ablation}은 초기 비통제 측정과 단일 요인 진단에서 확인된 왜곡이 통제 후 어떻게 달라졌는지 보여 준다.
+
+\begin{table}[!t]
+\caption{주요 벤치마크 왜곡 요인의 통제 전·후 비교}
+\label{tab:ablation}
+\centering\footnotesize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lll@{}}
+\toprule
+왜곡 항목 & 통제 전(또는 진단) & 통제 후\\
+\midrule
+\texttt{TZ=UTC} 요약 비율\(^\dagger\) & 75.79배 (UTC0 4.77배) & 5.40배 (UTC0 5.45배)\\
+\texttt{fork()} 시 \texttt{UTC} 요약\(^\ddagger\) & 47.9--51.1~$\mu$s/프레임 & 0.88~$\mu$s/프레임\\
+DNS P50 대 평균\(^\dagger\) & 5.125 대 4.116~$\mu$s (+24.5\%) & 5.643 대 5.739~$\mu$s\\
+혼합 14프레임 순환\(^\ddagger\) & Rust 353.7~ns (14고정) & Rust 384.1~ns (+8.6\%)\\
+절단 L4/L7 비중 & 0.0\% (L2/L3 100\%) & 57.1\% (7계층 각 14.3\%)\\
+시계 호출 오버헤드 & Rust 0~ns / Py 0--41~ns & Rust 12.8 / Py 23.3~ns\\
+절단 Rust 실행 시간 & 6.75--8.61~ms (+27\%) & 166~ms (IQR 0.78\%)\\
+\bottomrule
+\end{tabular*}
+\par\smallskip \(^\dagger\)초기 비통제 실행과 통제 실행 간 비교, \(^\ddagger\)동일 세션 단일 요인 진단 측정.
+\end{table}
+
+\subsection{macOS \texttt{TZ=UTC} 시간대 재로딩 왜곡}
+초기 대조 실험(혼합 3,010프레임, 6쌍)에서 \texttt{TZ=UTC0}을 \texttt{TZ=UTC}로 바꾸자 Rust 요약 처리량은 1,462,333에서 1,445,089프레임/초로 거의 그대로였다.
+그러나 Python은 307,993에서 19,029프레임/초로 16배 급감해 요약 비율 \(S\)가 4.77배에서 75.79배로 치솟았다.
+원인을 파고들어 보니 macOS \texttt{libsystem\_c}는 POSIX 문자열(\texttt{UTC0})에서는 고정 오프셋 고속 경로를 타지만 tzfile 이름(\texttt{UTC})에서는 매 호출 \texttt{notifyd}의 시간대 변경 토큰(\texttt{notify\_check\_tz})을 확인한다.
+제한된 샌드박스나 \texttt{fork()} 직후처럼 토큰 확인이 실패하면 \texttt{localtime\_r}과 \texttt{strftime}이 호출마다 \texttt{/var/db/timezone/zoneinfo/UTC}를 새로 열어 파싱한다.
+같은 장비에서 \texttt{os.fork()}로 토큰 무효 상태를 재현해 분해 측정하자 \texttt{localtime\_r}이 약 24.0~$\mu$s, \texttt{strftime}이 약 23.9~$\mu$s를 쓰며 호출당 47.9--51.1~$\mu$s가 들었다.
+Rust의 \texttt{chrono::Local}은 TZif 전이표를 메모리에 캐시해 \texttt{notifyd}를 거치지 않았다.
+
+Python \texttt{output.py}가 \texttt{TZ} 환경변수를 키로 \texttt{zoneinfo.ZoneInfo} 객체를 캐시하고 \texttt{strftime} 없이 시·분·초를 직접 포맷하도록 고치자 \texttt{fork()} 진단에서 \texttt{TZ=UTC} 요약 시간이 0.88~$\mu$s로 줄었다.
+교정 후 6쌍 대조 실험(100~ms 보정)에서도 혼합 요약의 Python 처리량은 \texttt{UTC0} 319,700프레임/초, \texttt{UTC} 327,368프레임/초였고 Rust는 각각 1,744,152와 1,757,420프레임/초였다.
+요약 비율 \(S\)가 \texttt{UTC0} 5.45배 대 \texttt{UTC} 5.40배로 맞물리면서 시간대 왜곡이 사라졌다.
+
+\subsection{코퍼스 편향: 이봉 P50 절벽, 순환 암기, 계층 편중}
+초기 \texttt{dns} 입력은 질의 1개(약 2.9~$\mu$s)와 응답 1개(약 5.1~$\mu$s)의 2프레임뿐이었다.
+5만 회 반복 중 질의의 0.36\%만 짧은 지터로 4~$\mu$s를 넘어도 정렬된 표본의 중앙 인덱스가 응답 쪽으로 밀려 P50이 5.125~$\mu$s로 뛰었다.
+평균(4.116~$\mu$s)보다 중앙값이 24.5\% 커지는 이봉 절벽이었다.
+128프레임으로 다양화한 뒤에는 Python 평균 5.739~$\mu$s·P50 5.643~$\mu$s, Rust 평균 0.708~$\mu$s·P50 0.612~$\mu$s로 자연스러운 우편향 분포를 되찾았다.
+
+초기 \texttt{demo} 입력은 14프레임(972~B)을 고정 순서로 되풀이해 CPU 분기 예측기가 주기를 암기하기 쉬웠다.
+동일 세션 진단에서 Rust \texttt{parse}는 14프레임 고정 반복(353.7~ns)보다 1,400프레임 셔플(384.1~ns)에서 8.6\% 느렸다.
+초기 \texttt{truncated} 입력(\texttt{raw[:n]} 972개)도 절단 후 IPv4 헤더의 전체 길이 필드가 그대로 남아 74.1\%가 IPv4, 20.2\%가 Ethernet, 5.8\%가 ARP에서 바로 끝났고 TCP·UDP·ICMP·DNS 오류 경로는 한 건도 타지 않았다.
+7계층 균등 구성(각 48프레임)으로 바꿔 전 계층의 오류 처리 비용이 반영되게 했다.
+
+\subsection{시계 해상도, 초단기 실행, 하네스 비대칭}
+Apple Silicon의 하드웨어 카운터는 24~MHz(눈금 41.67~ns)로 뛴다.
+호출당 13~ns가 걸리는 Rust의 연속 시계 읽기는 절반 이상이 같은 눈금에 겹쳐 단발 중앙값이 0~ns로 떨어졌다.
+Python도 회차마다 0, 20.5, 41~ns 사이를 오갔다.
+10만 회 연속 호출의 평균으로 바꾸자 Rust 12.7--13.6~ns, Python 23.0--25.2~ns, 최소 눈금 41~ns가 전 조건에서 고르게 잡혔다.
+Python 워커의 중첩 클로저와 모드 분기 오버헤드(절단 파싱 기준 +4.0\%)를 없애고 150~ms 예열·측정 보정을 적용하자 기존에 6.75--8.61~ms로 +27\% 흔들리던 Rust 절단 파싱의 상대 IQR도 0.78\%로 가라앉았다.
+
+\section{통제된 환경에서의 성능 효율성 평가}
+\begin{figure}[!t]
+\centering\footnotesize
+\setlength{\unitlength}{0.004\columnwidth}
+\begin{picture}(250,118)
+\put(0,109){\makebox(0,0)[l]{처리량 (만 프레임/초)}}
+\put(148,106){\color{pybar}\rule{9\unitlength}{6\unitlength}}
+\put(161,109){\makebox(0,0)[l]{Python}}
+\put(206,106){\color{rsbar}\rule{9\unitlength}{6\unitlength}}
+\put(219,109){\makebox(0,0)[l]{Rust}}
+\put(40,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(40,6){\makebox(0,0){0}}
+\put(88,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(88,6){\makebox(0,0){75}}
+\put(136,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(136,6){\makebox(0,0){150}}
+\put(184,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(184,6){\makebox(0,0){225}}
+\put(232,13){\color{grid}\rule{0.4pt}{86\unitlength}}\put(232,6){\makebox(0,0){300}}
+\put(34,88){\makebox(0,0)[r]{파싱}}
+\put(40,89){\color{pybar}\rule{29.07\unitlength}{8\unitlength}}\put(72.07,93){\makebox(0,0)[l]{45.4}}
+\put(40,79){\color{rsbar}\rule{175.14\unitlength}{8\unitlength}}\put(218.14,83){\makebox(0,0)[l]{273.6}}
+\put(34,58){\makebox(0,0)[r]{요약}}
+\put(40,59){\color{pybar}\rule{21.14\unitlength}{8\unitlength}}\put(64.14,63){\makebox(0,0)[l]{33.0}}
+\put(40,49){\color{rsbar}\rule{113.37\unitlength}{8\unitlength}}\put(156.37,53){\makebox(0,0)[l]{177.1}}
+\put(34,28){\makebox(0,0)[r]{상세}}
+\put(40,29){\color{pybar}\rule{19.66\unitlength}{8\unitlength}}\put(62.66,33){\makebox(0,0)[l]{30.7}}
+\put(40,19){\color{rsbar}\rule{64.80\unitlength}{8\unitlength}}\put(107.80,23){\makebox(0,0)[l]{101.3}}
+\end{picture}
+\caption{통제된 조건(\texttt{TZ=UTC}, 6쌍)에서 혼합 입력의 작업별 처리량 중앙값. 위쪽 막대는 Python, 아래쪽 막대는 Rust다.}
+\label{fig:fps}
+\end{figure}
+
+\begin{table}[!t]
+\caption{혼합 입력에서의 처리량, 산포(IQR) 및 자원 사용량}
+\label{tab:resources}
+\centering\footnotesize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llrrrr@{}}
+\toprule
+작업 & 구현 & 프레임/초 & IQR & CPU (초/1M) & RSS (MiB)\\
+\midrule
+파싱 & Python & 454,216 & 4,308 & 2.201 & 22.54\\
+ & Rust & 2,736,489 & 44,600 & 0.365 & 6.46\\
+요약 & Python & 330,383 & 2,785 & 3.025 & 22.58\\
+ & Rust & 1,771,416 & 58,025 & 0.564 & 6.56\\
+상세 & Python & 307,150 & 2,047 & 3.254 & 22.58\\
+ & Rust & 1,012,537 & 22,478 & 0.987 & 6.70\\
+\bottomrule
+\end{tabular*}
+\par\smallskip 입력 적재 전 기준 RSS는 Python 22.08--22.12~MiB, Rust 5.69~MiB이다.
+\end{table}
+
+\begin{table}[!t]
+\caption{혼합 입력의 순수 프레임별 처리 시간과 작업별 처리량 비율}
+\label{tab:latency}
+\centering\footnotesize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llrrrc@{}}
+\toprule
+작업 & 구현 & P50 & P95 & P99 & $S$ [최소, 최대]\\
+\midrule
+파싱 & Python & 2.059 & 5.289 & 5.456 & 5.97 [5.89, 6.09]\\
+ & Rust & 0.321 & 0.737 & 0.779 & \\
+요약 & Python & 2.893 & 6.184 & 6.351 & 5.37 [5.30, 5.49]\\
+ & Rust & 0.529 & 0.945 & 0.987 & \\
+상세 & Python & 3.143 & 6.517 & 6.706 & 3.30 [3.17, 3.36]\\
+ & Rust & 0.987 & 1.487 & 1.571 & \\
+\bottomrule
+\end{tabular*}
+\par\smallskip 단위는 $\mu$s이며 시계 평균 오버헤드(Python 23.0--23.5~ns, Rust 12.7--12.9~ns)를 차감한 여섯 쌍의 중앙값이다.
+\end{table}
+
+\subsection{작업 범위와 상세 출력 비용의 구조}
+혼합 입력을 파싱 455,000프레임, 요약 299,600프레임, 상세 168,000프레임으로 측정한 결과가 그림~\ref{fig:fps}와 표~\ref{tab:resources}, 표~\ref{tab:latency}에 나와 있다.
+여섯 쌍의 상대 IQR(IQR/중앙값)은 Python 0.7--1.0\%, Rust 1.6--3.3\% 수준이었다.
+쌍 비율 중앙값 \(S\)와 중앙값의 비(\(\mathrm{median\_fps}_R / \mathrm{median\_fps}_P\))도 전 조건에서 1\% 이내로 맞았다.
+
+파싱에서 상세 작업으로 범위를 넓히자 Python 처리량은 32.4\% 줄고 CPU 시간은 1.48배(2.201\(\to\)3.254초/100만 프레임)로 늘었다.
+Rust는 처리량이 63.0\% 줄고 CPU 시간이 2.70배(0.365\(\to\)0.987초/100만 프레임)로 불어나면서 \(S\)가 5.97배에서 3.30배로 낮아졌다.
+코드를 들여다보면 Rust의 \texttt{parse::<true>}와 \texttt{layers.join("\textbackslash n")}은 계층별 \texttt{format!} 문자열, MAC·DNS 16진수 변환 문자열, \texttt{Vec<String>} 확장, 최종 결합 문자열까지 프레임당 5--9회의 힙 할당을 추가로 일으킨다.
+이 작업에서 늘어난 순수 증분 비용은 Rust +0.622~$\mu$s, Python +1.053~$\mu$s로 증분 구간의 속도 차는 1.69배에 그친다.
+파싱 단계에서 두드러졌던 네이티브 코드의 이점이 동적 문자열 할당과 포맷 비중이 커지는 상세 출력에서는 옅어진다.
+wirefish가 기본 목록에서 요약만 만들고 상세 문자열 생성을 열람 시점으로 미루는 설계의 근거가 된다.
+
+세 작업 모두에서 Rust는 Python보다 CPU 시간을 70--83\% 덜 썼고 최대 RSS도 70--71\% 작았다.
+상세 작업의 99백분위수 지연 역시 Python 6.706~$\mu$s, Rust 1.571~$\mu$s로 4.27배 차이를 유지했다.
+
+\subsection{프레임 구성과 손상 경로의 영향}
+표~\ref{tab:input}에서 UDP 프레임 길이를 64~B에서 1,500~B로 늘려도 파싱 비율은 4.62--4.77배, 상세 비율은 2.84--2.89배로 거의 변하지 않았다.
+일반 UDP에서는 두 구현 모두 페이로드 앞 16바이트만 16진수로 바꾸므로 프레임이 길어져도 변환량은 같다.
+라벨 순회, 압축 포인터 추적, 비-A 레코드 건너뛰기처럼 분기와 반복이 몰리는 128프레임 DNS 입력에서는 파싱 비율이 8.11배, 상세 비율이 4.77배로 혼합 입력보다 크게 벌어졌다.
+
+전 계층 균등 손상으로 짠 절단 입력에서는 파싱 비율이 9.75배로 가장 높았다.
+손상 프레임에서 Python은 계층 예외(\texttt{Fault})를 만들고 잡아 처리하지만 Rust는 \texttt{Result::Err} 분기로 바로 반환한다.
+손상 비중이 높은 입력의 비율을 정상 트래픽에 그대로 옮겨 적용해서는 안 된다.
+상세 출력으로 가면 두 구현 모두 완성된 상위 계층의 문자열 포맷 비용이 더해져 비율이 3.85배로 줄어든다.
+
+\begin{table}[!t]
+\caption{통제된 조건에서 입력별 Python 대비 Rust 처리량 비율 $S$}
+\label{tab:input}
+\centering\footnotesize
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+입력 & 파싱 & 요약 포함 & 상세 포함\\
+\midrule
+혼합 (1,400프레임) & 5.97 & 5.37 & 3.30\\
+UDP 64 B (256프레임) & 4.62 & 4.56 & 2.84\\
+UDP 512 B (256프레임) & 4.77 & 4.58 & 2.89\\
+UDP 1,500 B (256프레임) & 4.74 & 4.64 & 2.86\\
+DNS (128프레임) & 8.11 & 7.40 & 4.77\\
+절단 (336프레임, 7계층) & 9.75 & 6.76 & 3.85\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\section{타당성의 한계 및 벤치마크 점검표}
+\subsection{타당성의 한계}
+합성 입력을 확장하고 셔플해 순환 암기와 이봉 편향은 줄였으나 실제 망 트래픽의 프로토콜·길이 분포를 온전히 대신하지는 못한다.
+시계 평균 오버헤드(12.7--25.2~ns)는 차감했지만 하드웨어 최소 눈금이 41~ns라 단일 프레임 시간이 120~ns 안팎인 Rust 절단 파싱은 여전히 양자화 오차의 영향을 받는다.
+
+표~\ref{tab:ablation}의 일부 통제 전 수치는 초기 비통제 세션에서 얻은 값이다.
+모든 왜곡 요인을 같은 세션에서 하나씩만 켜고 끄는 단일 변수 제거(ablation) 실험은 후속 검증 과제로 남아 있다.
+끝으로 실험은 macOS arm64 장비 한 대에서 오프라인으로 수행했고 언어·라이브러리·자료 구조의 몫을 따로 가르지 않았다.
+실시간 수신에서는 커널 버퍼와 출력 대기가 더해지므로 최대 무손실 입력률을 구하려면 송신 측 독립 계수와 부하별 누락·중복 측정이 필요하다.
+
+\subsection{오프라인 패킷 분석기 벤치마크 점검표}
+이 연구의 결과와 선행 벤치마크 지침~\cite{mytkowicz,georges,hoefler}을 묶어 언어 간 패킷 분석기 비교에서 확인할 여섯 가지 점검 항목을 정리한다.
+\begin{enumerate}
+\item \textbf{동등성 선검증}: 측정 전 모든 프레임의 요약·상세 출력과 오류 사유를 바이트 단위로 대조한다.
+\item \textbf{출력 범위 명시}: 파싱 단독과 요약·상세 문자열 생성을 따로 재고 비교 범위를 밝힌다.
+\item \textbf{환경·시각 통제}: 고정 상수 시각을 피하고 시간대 설정(\texttt{UTC} vs \texttt{UTC0}) 대조로 OS 시간 변환 경로의 숨은 비용을 확인한다.
+\item \textbf{코퍼스 편향 점검}: 소규모 고정 순환, 2-모드 이봉 분포, 특정 계층 조기 실패 편중 여부를 먼저 살핀다.
+\item \textbf{예열·지속 시간·순서 균형}: 빠른 구현 기준으로 충분한 예열과 최소 측정 시간을 확보하고 구현과 작업 순서를 균형 있게 배치한다.
+\item \textbf{시계·자원 투명 보고}: CPU 타이머 API를 통일하고 시계 평균 오버헤드·최소 눈금·기준 RSS·산포(IQR)를 함께 보고한다.
+\end{enumerate}
+
+\section{결론}
+wirefish의 Python 구현과 Rust 구현을 왜곡 통제 조건에서 비교한 18개 조건 모두에서 Rust가 처리량·지연·CPU 시간·최대 RSS에서 앞섰다.
+그러나 통제 전에 확인한 \texttt{TZ=UTC} 75.8배 폭증, DNS 2프레임 P50 역전, 절단 입력의 L4/L7 누락, 시계 0~ns 붕괴는 왜곡을 통제하지 않으면 언어 간 성능 격차를 믿기 어려움을 드러낸다.
+왜곡을 걷어낸 혼합 입력에서 파싱(5.97배)과 상세 출력(3.30배)의 차이가 좁혀진 까닭은 힙 할당과 문자열 포맷 비용의 비중 증가에 있으며 요약·상세 분리 설계의 근거가 된다.
+후속 연구에서는 실제 트래픽 pcap과 Linux 환경에 이 점검표를 적용해 재현성을 확인하고 실시간 수신 용량을 측정할 계획이다.
+
+\begin{thebibliography}{5}\raggedright
+\bibitem{wirefish} wirefish, \emph{wirefish}, GitHub. [Online]. Available: \url{https://github.com/wirefish/wirefish}
+\bibitem{iso} \emph{Systems and software engineering---Systems and software Quality Requirements and Evaluation (SQuaRE)---Product quality model}, ISO/IEC 25010:2023, 2nd ed., Nov. 2023.
+\bibitem{mytkowicz} T. Mytkowicz, A. Diwan, M. Hauswirth, and P. F. Sweeney, ``Producing wrong data without doing anything obviously wrong!,'' in \emph{Proc. 14th Int. Conf. Archit. Support Program. Lang. Oper. Syst. (ASPLOS '09)}, Mar. 2009, pp. 265--276.
+\bibitem{georges} A. Georges, D. Buytaert, and L. Eeckhout, ``Statistically rigorous Java performance evaluation,'' in \emph{Proc. 22nd Annu. ACM SIGPLAN Conf. Object-Oriented Program., Syst., Lang., Appl. (OOPSLA '07)}, Oct. 2007, pp. 57--76.
+\bibitem{hoefler} T. Hoefler and R. Belli, ``Scientific benchmarking of parallel computing systems: Twelve ways to tell the masses when reporting performance results,'' in \emph{Proc. Int. Conf. High Perform. Comput., Netw., Storage Anal. (SC '15)}, Nov. 2015, Art. no. 73, pp. 1--12.
+\end{thebibliography}
+\end{document}

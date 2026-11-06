@@ -270,11 +270,16 @@ def _init_colors():
         bg = -1
     except curses.error:
         bg = curses.COLOR_BLACK
+    bar = (curses.COLOR_BLACK, curses.COLOR_CYAN)
+    if curses.COLORS >= 1 << 24 and curses.has_extended_color_support():
+        bar = (curses.COLOR_WHITE, 0x1679A7)
+    elif curses.COLORS >= 256:
+        bar = (curses.COLOR_WHITE, 24)  # xterm #005f87
     pairs = {
         "cyan": (curses.COLOR_CYAN, bg), "green": (curses.COLOR_GREEN, bg),
         "blue": (curses.COLOR_BLUE, bg), "magenta": (curses.COLOR_MAGENTA, bg),
         "yellow": (curses.COLOR_YELLOW, bg), "red": (curses.COLOR_RED, bg),
-        "bar": (curses.COLOR_BLACK, curses.COLOR_CYAN), "active_hdr": (curses.COLOR_BLACK, curses.COLOR_WHITE),
+        "bar": bar, "active_hdr": (curses.COLOR_BLACK, curses.COLOR_WHITE),
     }
     for idx, (name, pair) in enumerate(pairs.items(), 1):
         try:

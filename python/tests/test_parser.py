@@ -231,6 +231,14 @@ class PacketTests(unittest.TestCase):
             adapter.close()
             close.assert_called_once_with(41)
 
+    def test_tui_bar_colors(self):
+        with patch.object(tui, "curses") as terminal:
+            for count, background in [(8, terminal.COLOR_CYAN), (256, 24), (1 << 24, 0x1679A7)]:
+                terminal.COLORS = count
+                tui._init_colors()
+                self.assertIn(background, [call.args[2] for call in terminal.init_pair.call_args_list])
+                terminal.reset_mock()
+
     def test_tui_pcap_variants(self):
         samples = selfcheck.frames()
         with tempfile.TemporaryDirectory() as td:

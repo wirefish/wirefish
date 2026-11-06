@@ -365,6 +365,14 @@ class PacketTests(unittest.TestCase):
             writer = capture.PcapWriter(src)
             writer.write(0, TCP_SYN)
             writer.close()
+            self.assertEqual(src.stat().st_mode & 0o077, 0)
+            link.symlink_to(src)
+            before = src.read_bytes()
+            for path in (src, link):
+                with self.assertRaises(FileExistsError):
+                    capture.PcapWriter(path)
+                self.assertEqual(src.read_bytes(), before)
+            link.unlink()
             os.link(src, link)
             data = src.read_bytes()
             for path in (src, link):

@@ -6,7 +6,7 @@ import output
 from parse import esc, parse
 class PcapWriter:
     def __init__(self, path):
-        self.f = open(path, "wb")                   # 캡처 전에 열어 저장 실패를 먼저 드러낸다
+        self.f = open(path, "xb", opener=lambda p, flags: os.open(p, flags, 0o600))
         try:
             self.f.write(struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
         except OSError:
@@ -62,7 +62,7 @@ def options(argv=None):
     ap.add_argument("--host", help="IPv4 src/dst 또는 ARP spa/tpa")
     ap.add_argument("--port", type=int, help="TCP/UDP sport/dport")
     ap.add_argument("-v", dest="verbose", action="store_true", help="계층별 상세 출력")
-    ap.add_argument("-w", dest="pcap", help="필터를 통과한 패킷을 pcap으로 저장")
+    ap.add_argument("-w", dest="pcap", help="필터를 통과한 패킷을 새 pcap 파일에 저장")
     opts = ap.parse_args(argv)
     if (opts.read_pcap or opts.demo) and not opts.mode:
         ap.error("-r 및 --demo 옵션은 tui 모드에서 사용합니다")

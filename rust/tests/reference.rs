@@ -384,3 +384,27 @@ fn byte_formatting() {
         .application
         .ends_with(r"\\\t\r\x00\xff!"));
 }
+
+#[cfg(unix)]
+#[test]
+fn private_new_pcap_only() {
+    use clap::Parser;
+    use std::{fs, io::ErrorKind, os::unix::fs::{PermissionsExt, symlink}};
+    let dir = std::env::temp_dir().join(format!("wirefish-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("out.pcap");
+    let link = dir.join("link.pcap");
+    let mut opts = crate::Opts::parse_from(["wirefish"]);
+    opts.write = Some(path.clone());
+    let file = crate::writer(&opts).unwrap().unwrap();
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+    crate::save(&mut Some(file), &frames()[0]).unwrap();
+    let before = fs::read(&path).unwrap();
+    symlink(&path, &link).unwrap();
+    for dest in [&path, &link] {
+        opts.write = Some(dest.clone());
+        assert_eq!(crate::writer(&opts).unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

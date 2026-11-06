@@ -23,9 +23,9 @@ sudo ./rust/target/release/wirefish -i en0 -p tcp --port 80 -c 20
 | `--host` | 주소 필터([필터 규칙](../features/requirements.md#기능-요구사항)) |
 | `--port` | 포트 필터(실시간 캡처 생략 시 SSH 22 제외) |
 | `-v` | 계층별 상세 출력([출력 규칙](../features/requirements.md#출력과-오류-처리)) |
-| `-w` | 필터 통과 패킷의 pcap 저장 경로 |
+| `-w` | 필터 통과 패킷을 새 pcap 파일에 저장한다. 소유자만 읽고 쓸 수 있도록 생성하며 기존 파일과 심볼릭 링크는 거부한다. |
 
-네트워크 명령 5종의 출력과 캡처·pcap은 [collect-analysis.sh](../../scripts/collect-analysis.sh)로 일괄 수집하며, 수집 대상은 스크립트의 환경변수로 지정한다.
+네트워크 명령 5종의 출력과 캡처·pcap은 [collect-analysis.sh](../../scripts/collect-analysis.sh)로 소유자만 접근할 수 있는 새 디렉터리에 일괄 수집하며, 수집 대상은 스크립트의 환경변수로 지정한다.
 
 ```bash
 ./scripts/collect-analysis.sh python en0 /tmp/wirefish-python-01

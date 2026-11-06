@@ -27,7 +27,7 @@ struct Opts {
     #[arg(long)] host: Option<String>,
     #[arg(long)] port: Option<u16>,
     #[arg(short = 'v')] verbose: bool,
-    /// 통과한 프레임을 Ethernet pcap 파일에 저장합니다
+    /// 통과한 프레임을 새 Ethernet pcap 파일에 저장합니다
     #[arg(short = 'w')] write: Option<PathBuf>,
     /// TUI에서 Ethernet pcap 파일을 엽니다
     #[arg(short = 'r', requires = "mode", conflicts_with = "demo")] read: Option<PathBuf>,
@@ -36,7 +36,10 @@ struct Opts {
 }
 fn writer(o: &Opts) -> io::Result<Option<File>> {
     let Some(path) = &o.write else { return Ok(None) };
-    let mut f = File::create(path)?;
+    let mut options = File::options();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.write(true).create_new(true).open(path)?;
     f.write_all(&[0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 1, 0, 0, 0])?;
     #[cfg(unix)]
     if let (Some(uid), Some(gid)) = (sudo_id("SUDO_UID"), sudo_id("SUDO_GID"))

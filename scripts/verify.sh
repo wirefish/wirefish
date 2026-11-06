@@ -236,6 +236,8 @@ echo 'captured 1'
     result = folder / 'result'
     completed = collect(result)
     assert completed.returncode == 0, completed.stderr
+    for path in (result, result / 'environment.txt', result / 'http.stream.txt'):
+        assert path.stat().st_mode & 0o077 == 0
     for name in ('dns', 'http', 'ping', 'trace'):
         assert (result / (name + '.pcap')).read_bytes() == b'pcap'
         assert (result / (name + '.packets.txt')).is_file()
@@ -263,7 +265,9 @@ echo 'captured 1'
             return fixtures.ip4(17, fixtures.udp(struct.pack('!6H', 1, 0x8180, 1, len(records), 0, 0)
                                                    + fixtures.dns()[12:] + b''.join(records)))
         def write_cap(name, frames):
-            with contextlib.closing(capture.PcapWriter(evidence / (name + '.pcap'))) as writer:
+            path = evidence / (name + '.pcap')
+            path.unlink(missing_ok=True)
+            with contextlib.closing(capture.PcapWriter(path)) as writer:
                 for frame in frames:
                     writer.write(0, frame)
         write_cap('dns', [fixtures.DNS_QUERY, dns_packet([rr()])])

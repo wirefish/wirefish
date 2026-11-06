@@ -52,6 +52,7 @@ else
   ip link show dev "$iface" >/dev/null
 fi
 sudo -v
+umask 077
 mkdir -- "$out"  # 기존 자료 덮어쓰기 방지
 out=$(cd "$out" && pwd)
 capture_pid='' curl_pid=''

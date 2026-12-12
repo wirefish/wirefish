@@ -1,6 +1,5 @@
 use crate::Opts;
-use chrono::{DateTime, Local, Timelike};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 #[derive(Default)]
 pub struct Packet {
@@ -10,7 +9,6 @@ pub struct Packet {
     pub ports: Vec<u16>,
     pub protocol: &'static str,
     pub depth: usize,
-    pub checksums: Vec<u16>,
     pub layers: Vec<String>,
     pub tail: String,
     pub application: String,
@@ -27,10 +25,10 @@ impl Packet {
             && opts.port.map_or_else(|| opts.iface.is_none() || !self.ports.contains(&22), |p| self.ports.contains(&p))
     }
     pub fn summary(&self, ts: Duration) -> String {
-        let time: DateTime<Local> = (UNIX_EPOCH + ts).into();
+        let (hour, min, sec) = local_hms(ts.as_secs());
         let [src, dst] = &self.endpoints;
-        format!("{:02}:{:02}:{:02}.{:03}  {:<5} {src} → {dst}   {}", time.hour(), time.minute(),
-            time.second(), ts.subsec_millis(), self.network, self.tail)
+        format!("{hour:02}:{min:02}:{sec:02}.{:03}  {:<5} {src} → {dst}   {}",
+            ts.subsec_millis(), self.network, self.tail)
     }
     pub fn report_error(&self) {
         if let Some((layer, why)) = self.error {
@@ -48,8 +46,22 @@ pub fn hex(bytes: &[u8], sep: &str) -> String {
     }
     out
 }
+#[cfg(unix)]
+fn local_hms(secs: u64) -> (i32, i32, i32) {
+    let Ok(t) = libc::time_t::try_from(secs) else { return (0, 0, 0) };
+    let mut tm = std::mem::MaybeUninit::zeroed();
+    let tm = unsafe {
+        if libc::localtime_r(&t, tm.as_mut_ptr()).is_null() { return (0, 0, 0); }
+        tm.assume_init()
+    };
+    (tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+#[cfg(not(unix))]
+fn local_hms(secs: u64) -> (i32, i32, i32) {
+    ((secs / 3600 % 24) as i32, (secs / 60 % 60) as i32, (secs % 60) as i32)
+}
 #[derive(Default)]
-pub struct Stats(pub [usize; 5]);
+pub struct Stats([usize; 5]);
 impl Stats {
     pub fn add(&mut self, pkt: &Packet) {
         let index = ["TCP", "UDP", "ICMP", "ARP"].iter().position(|&p| p == pkt.protocol).unwrap_or(4);

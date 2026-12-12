@@ -4,17 +4,19 @@
 
 ## 검증 전략
 
-오프라인 검사는 macOS와 Linux에서 두 구현을 함께 검증하며, 권한·외부 트래픽·`tshark`·Wireshark가 필요한 실기 검사는 두 플랫폼에서 별도로 수행한다.
+오프라인 검사는 macOS와 Linux에서 CLI와 TUI를 검증하며, 권한·외부 트래픽·`tshark`·Wireshark가 필요한 실기 검사는 두 플랫폼에서 별도로 수행한다.
 
 ### OS 공통 검사
 
-- 오프라인 검사로 두 구현의 500줄 상한, 송신 호출 부재, BPF 배치·패딩·절단 파싱, 경계 프레임·DNS 예외 처리, 5종 분석 모의 판정, 입출력·pcap 엔디언·오류 처리를 확인한다.
-- 두 구현 모두 [demo.hex](../../fixtures/demo.hex) 14종의 요약·상세 출력을 [reference-output.txt](../../fixtures/reference-output.txt)와 대조해 출력 동등성을 보장한다.
+- 오프라인 검사로 CLI 핵심 4파일의 500줄 상한, 송신 호출 부재, BPF 배치·패딩·절단 파싱, 경계 프레임·DNS 예외 처리, 5종 분석 모의 판정, 입출력·pcap 엔디언·오류 처리를 확인한다.
+- [demo.hex](../../fixtures/demo.hex) 14종의 요약·상세 출력을 [reference-output.txt](../../fixtures/reference-output.txt)와 대조해 출력 형식을 확인한다.
 - 요약 전용 경로와 상세 경로는 절단 프레임까지 결과가 일치해야 하며, TUI 목록 적재·검색은 상세 캐시를 채우지 않고 재열람 시 캐시를 재사용해야 한다.
 
 ### 성능 효율성 평가
 
-[ISO/IEC 25010:2023](https://www.iso.org/standard/78176.html) 3.2절의 세 하위 특성으로 Python과 Rust를 비교한다. 목표값은 미확정이므로 상대 차이만 보고하며, 목표 부하와 허용 한도를 합의한 뒤 충족 여부를 판정한다.
+현재 Rust 빌드의 처리량·지연과 자원 사용량은 [성능 측정 절차](testing.md#성능-측정)에 따라 확인한다. 아래 비교표와 원자료는 Rust 단일화 이전의 논문 실험 기록이다.
+
+[ISO/IEC 25010:2023](https://www.iso.org/standard/78176.html) 3.2절의 세 하위 특성으로 Python과 Rust를 비교했다. 목표값은 미확정이므로 상대 차이만 보고하며, 목표 부하와 허용 한도를 합의한 뒤 충족 여부를 판정한다.
 
 | 하위 특성 | 지표 | 측정 상태 |
 | --- | --- | --- |
@@ -24,7 +26,7 @@
 
 #### 처리량 비교
 
-2026-12-26에 Apple M5, macOS 27.3.1 arm64, 외부 전원 환경에서 Python 3.13.18과 Rust 1.100.1 release를 측정했다. 전원 전환과 잠자기가 섞인 예비 결과는 제외했다. [기본 측정 JSON](measurements/efficiency.json)과 [UTC0 대조 JSON](measurements/control-utc0.json)에 입력 해시와 회차별 수치를 보관한다. [재현 및 검산 명령](testing.md#논문-실험-재현)으로 확인할 수 있다.
+2026-12-26에 Apple M5, macOS 27.3.1 arm64, 외부 전원 환경에서 Python 3.13.18과 Rust 1.100.1 release를 측정했다. 전원 전환과 잠자기가 섞인 예비 결과는 제외했다. [기본 측정 JSON](measurements/efficiency.json)과 [UTC0 대조 JSON](measurements/control-utc0.json)에 입력 해시와 회차별 수치를 보관한다. [기존 실험 절차](testing.md#기존-비교-실험)으로 확인할 수 있다.
 
 - **측정 범위**는 메모리 내 파싱, 파싱과 한 줄 요약, 상세 파싱과 계층 문자열 결합이다. 파싱 자체에도 일부 문자열 변환이 들어간다. 상세 경로는 시각을 포함한 요약을 호출하지 않는다. 시작·입력 적재·필터·통계·출력 I/O는 시간 측정에서 제외한다.
 - **동등성**은 측정 전에 모든 입력의 요약, 상세 문자열, 오류 계층과 사유를 대조해 확인한다. 혼합 입력은 14종을 100번씩 반복한다. DNS 128개에는 A 레코드가 0~4개인 프레임을 각각 64·28·12·12·12개 포함했다. 손상 입력은 오류 위치 7종에 각 48개를 배정했다.
@@ -75,14 +77,14 @@
 | `ping` | Echo Request(`type=8`)·Reply(`type=0`)를 `id`·`seq`로 짝짓고 `csum`·IPv4 `ttl`·`[Payload]`·수신 개수·캡처 시간차 대 명령 RTT를 확인한다. |
 | `traceroute` | 송신 UDP TTL·목적지 포트(기본 33434~)와 ICMP `[Quoted]` 원본 주소·`id`·포트를 짝지어 홉별 `11/0`·목적지 `3/3`을 대조하고(`*`는 시간 초과), 인용 필터 보존 여부를 확인한다. |
 
-IPv4·TCP 필드는 `tshark -E occurrence=f`로 최외곽 값을 대조하며 TCP 비교에서 IPv4 단편은 제외한다. 5종 판정은 Python 저장 `.pcap` 파싱과 Rust 상세 출력을 명령 결과와 비교하며 `traceroute` 인용 프레임은 `tshark`로도 확인한다(응답 차단 시 `11/0`·`3/3` 응답 서버를 `TRACE_TARGET`으로 지정한다).
+IPv4·TCP 필드는 `tshark -E occurrence=f`로 최외곽 값을 대조하며 TCP 비교에서 IPv4 단편은 제외한다. 5종 판정은 Rust 상세 출력을 명령 결과와 비교하며 `traceroute` 인용 프레임은 `tshark`로도 확인한다(응답 차단 시 `11/0`·`3/3` 응답 서버를 `TRACE_TARGET`으로 지정한다).
 
 ### 결과 판정
 
 FAIL은 0이어야 하며, 환경 부족으로 발생한 필수 SKIP은 재실행해 해소해야 한다.
 
-- **macOS 오프라인**: `PASS 13 / FAIL 0 / SKIP 2`. 보류 2건(실기 캡처·5종 명령 연계)은 BPF 권한과 외부 도구를 갖춘 환경에서 재실행한다.
-- **Linux 오프라인** 검사도 arm64 Debian Bookworm 컨테이너(Python 3.11.2, Rust 1.88.0)에서 `PASS 13 / FAIL 0 / SKIP 2`였다. 컨테이너에서 확인한 범위는 오프라인 기능이며 Linux 실기와 네이티브 성능 측정은 보류한다.
+- macOS에서 오프라인 검사 결과는 `PASS 7 / FAIL 0 / SKIP 2`다. 보류 2건(실기 캡처·5종 명령 연계)은 BPF 권한과 외부 도구를 갖춘 환경에서 재실행한다.
+- Linux에서 단일화 후의 오프라인 검사와 실기 검사는 해당 환경에서 다시 확인해야 한다.
 - **Wireshark 수동 대조**: 저장소에 5종 프레임별 대조 기록이 없다. 기존 자료를 확보하거나 지원 환경에서 재수집한 뒤 위 절차로 판정과 근거를 기록한다.
 
 [문서 목차](../README.md) · [요구사항](../features/requirements.md) · [기술 구조](../architecture/overview.md)

@@ -2,26 +2,13 @@
 # 5종 명령어(nslookup·curl·netstat·ping·traceroute) 증거를 새 디렉터리에 보존한다.
 # 결과 판정은 scripts/verify.sh에서 수행한다.
 set -euo pipefail
-usage='사용법: [PING_TARGET=... TRACE_TARGET=... TRACE_HOPS=15 TRACE_PROBES=3] ./scripts/collect-analysis.sh <python|rust> <인터페이스> <새 결과 디렉터리>'
+usage='사용법: [PING_TARGET=... TRACE_TARGET=... TRACE_HOPS=15 TRACE_PROBES=3] ./scripts/collect-analysis.sh <인터페이스> <새 결과 디렉터리>'
 if [ "${1:-}" = '--help' ] || [ "${1:-}" = '-h' ]; then
   echo "$usage"
   exit 0
 fi
-[ "$#" -eq 3 ] || { echo "$usage" >&2; exit 1; }
-impl=$1 iface=$2 out=$3
-case "$impl" in
-  python)
-    runtime_tool=python3
-    capture_cmd=(python3 python/src/capture.py)
-    ;;
-  rust)
-    runtime_tool=cargo
-    ;;
-  *)
-    echo "지원하지 않는 구현입니다: $impl (python 또는 rust)" >&2
-    exit 1
-    ;;
-esac
+[ "$#" -eq 2 ] || { echo "$usage" >&2; exit 1; }
+iface=$1 out=$2
 
 timer=timeout
 case "$(uname -s)" in
@@ -33,15 +20,13 @@ case "$(uname -s)" in
   Linux) network_tool=ip; ipv4=-4 ;;
   *) echo 'macOS 또는 Linux에서 실행하세요.' >&2; exit 1 ;;
 esac
-for tool in "$runtime_tool" "$network_tool" nslookup curl netstat ping traceroute tshark "$timer" sudo; do
+for tool in cargo "$network_tool" nslookup curl netstat ping traceroute tshark "$timer" sudo; do
   command -v "$tool" >/dev/null || { echo "필요한 도구가 없습니다: $tool" >&2; exit 1; }
 done
 cd "$(dirname "$0")/.."
-if [ "$impl" = rust ]; then
-  cargo build --manifest-path rust/Cargo.toml --locked
-  rust_target=$(cargo metadata --manifest-path rust/Cargo.toml --no-deps --format-version 1 2>/dev/null | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' || true)
-  capture_cmd=("${rust_target:-${CARGO_TARGET_DIR:-./rust/target}}/debug/wirefish")
-fi
+target_dir=${CARGO_TARGET_DIR:-target}
+cargo build --locked --target-dir "$target_dir"
+capture_cmd="$target_dir/debug/wirefish"
 : "${DNS_TARGET:=example.com}" "${DNS_SERVER:=8.8.8.8}" "${HTTP_URL:=http://example.com/}" \
   "${HTTP_HOST:=example.com}" "${PING_TARGET:=8.8.8.8}" "${TRACE_TARGET:=8.8.8.8}" \
   "${TRACE_HOPS:=5}" "${TRACE_PROBES:=1}" "${CAPTURE_SEC:=12}"
@@ -62,12 +47,8 @@ trap 'for pid in "$capture_pid" "$curl_pid"; do [ -n "$pid" ] && wait "$pid" || 
 {
   date +%Y-%m-%dT%H:%M:%S%z
   uname -a
-  echo "impl=$impl"
-  if [ "$impl" = python ]; then
-    python3 -V
-  else
-    cargo --version
-  fi
+  echo "impl=rust"
+  cargo --version
   if [ "$network_tool" = ifconfig ]; then
     ifconfig "$iface"
     netstat -rn
@@ -87,7 +68,7 @@ run_command() {
 
 start_capture() {
   local name=$1
-  sudo -n "$timer" -s INT -k 3 --preserve-status "$CAPTURE_SEC" "${capture_cmd[@]}" \
+  sudo -n "$timer" -s INT -k 3 --preserve-status "$CAPTURE_SEC" "$capture_cmd" \
     -i "$iface" -v -w "$out/$name.pcap" > "$out/$name.capture.txt" 2> "$out/$name.capture.err" &
   capture_pid=$!
   for ((i=0; i<100; i++)); do
@@ -133,4 +114,4 @@ fi
 capture_run ping ping "$timer" 8 ping $ipv4 -c 5 -i 0.5 "$PING_TARGET"
 capture_run trace traceroute "$timer" 10 traceroute $ipv4 -n -m "$TRACE_HOPS" -q "$TRACE_PROBES" -w 1 "$TRACE_TARGET"
 
-printf '분석 자료(%s): %s\n' "$impl" "$out"
+printf '분석 자료: %s\n' "$out"

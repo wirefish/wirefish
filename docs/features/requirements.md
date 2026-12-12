@@ -2,7 +2,7 @@
 
 ## 개요
 
-wirefish는 네트워크 명령의 결과를 Ethernet 프레임과 연결해 통신 장애 원인을 좁힌다. 동일한 기능·출력 계약을 따르는 Python과 Rust 두 구현을 함께 관리하며, 두 구현의 [성능 효율성](../development/verification.md#성능-효율성-평가)을 동일 조건에서 비교한다.
+wirefish는 네트워크 명령의 결과를 Ethernet 프레임과 연결해 통신 장애 원인을 좁힌다. Rust로 작성한 수신 전용 CLI와 TUI가 파서와 출력 규칙을 공유한다.
 
 ## 범위
 
@@ -14,8 +14,8 @@ wirefish는 네트워크 명령의 결과를 Ethernet 프레임과 연결해 통
 - `libpcap` 없이 원시 프레임을 직접 수신·파싱하며, `Wireshark`·`tcpdump`·`tshark`는 외부 검증에만 사용한다.
 - macOS를 주 지원 환경으로 삼고 Linux에서도 동일한 CLI·TUI를 제공한다. 실시간 수신에는 macOS BPF 읽기 권한 또는 Linux root/`CAP_NET_RAW`가 필요하며, 오프라인 기능(자체 점검·데모·pcap 읽기)에는 권한이 필요 없다.
 - Ethernet 프레임을 제공하는 인터페이스만 지원하며 `lo0`과 `utun`은 제외한다.
-- Python 구현은 3.13.18에서 개발·검증하며 Python 3.10 이상과 호환되는 표준 라이브러리만 사용한다. Rust 구현은 Python 실행 환경 없이 독립 동작한다.
-- 각 구현의 CLI 핵심 4파일은 총 500줄 이하로 유지하고 선택 TUI는 분리한다.
+- Rust stable과 Cargo로 빌드하며 실행 파일은 별도 런타임 없이 동작한다.
+- CLI 핵심 4파일은 총 500줄 이하로 유지하고 선택 TUI는 분리한다.
 - 빌드·실행 산출물은 저장소에 포함하지 않으며, 배포용 논문 PDF와 비식별 벤치마크 측정 JSON은 원고와 함께 관리한다. 캡처 원본과 패킷 내용은 포함하지 않는다.
 
 ## 기능 요구사항
@@ -36,15 +36,14 @@ wirefish는 네트워크 명령의 결과를 Ethernet 프레임과 연결해 통
 - 손상된 프레임도 필터를 통과하면 완성된 계층까지 출력·저장·집계하고 원인을 `stderr`에 한 줄로 기록한 뒤 계속 진행한다(DNS 오류는 질문과 응답을 구분한다).
 - 치명적 실행 오류는 한 줄을 출력하고 코드 1로 종료한다.
 
-## 오프라인 성능 비교
+## 오프라인 성능 측정
 
-- 동일 입력의 요약·상세·오류를 먼저 대조하고 두 구현의 모드별 프레임 수를 맞춘다. 지정한 최소 측정 시간에 미달한 결과는 채택하지 않는다.
-- 합성 DNS 응답에 A 레코드 1~4개를 모두 포함하고, 별도 pcap 결과는 합성 입력과 구분한다.
-- 처리량 쌍 비율의 중앙값과 신뢰구간, CPU 시간, 프로세스 기준·최대 RSS와 회차별 증가량을 보고한다. 측정 환경, 소스 식별 정보, 입력 해시와 회차별 원자료를 남긴다.
+- Rust release 빌드에서 파싱·요약·상세 처리량과 지연, CPU 시간, 최대 RSS를 측정한다.
+- 요약·상세 파서의 결과와 오류를 먼저 대조한다. 데모·합성 입력과 별도 pcap의 결과를 구분한다.
 
 ## 완료 기준
 
-[verify.sh](../../scripts/verify.sh), [collect-analysis.sh](../../scripts/collect-analysis.sh), Wireshark 대조로 두 구현 모두 다음을 검증한다([검증 전략](../development/verification.md#검증-전략)).
+[verify.sh](../../scripts/verify.sh), [collect-analysis.sh](../../scripts/collect-analysis.sh), Wireshark 대조로 다음을 검증한다([검증 전략](../development/verification.md#검증-전략)).
 
 1. 화면 캡처와 pcap 저장 패킷 수가 각 50개로 일치한다.
 2. `-v`의 IPv4·TCP 필드가 `tshark -T fields`와 일치한다.

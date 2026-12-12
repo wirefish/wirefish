@@ -20,7 +20,7 @@ struct Opts {
     /// 3-패널 탐색기를 실행합니다
     #[arg(value_parser=["tui"])] mode: Option<String>,
     /// macOS · Linux 캡처 인터페이스
-    #[arg(short='i', conflicts_with_all=["read","demo"])] iface: Option<String>,
+    #[arg(short = 'i', conflicts_with = "read")] iface: Option<String>,
     /// 필터를 통과한 패킷 수 제한
     #[arg(short = 'c')] count: Option<NonZeroUsize>,
     #[arg(short='p', value_parser=["tcp","udp","icmp","arp"])] proto: Option<String>,
@@ -30,9 +30,7 @@ struct Opts {
     /// 통과한 프레임을 새 Ethernet pcap 파일에 저장합니다
     #[arg(short = 'w')] write: Option<PathBuf>,
     /// TUI에서 Ethernet pcap 파일을 엽니다
-    #[arg(short = 'r', requires = "mode", conflicts_with = "demo")] read: Option<PathBuf>,
-    #[arg(long, requires = "mode")] demo: bool,
-    #[arg(long)] selfcheck: bool,
+    #[arg(short = 'r', requires = "mode")] read: Option<PathBuf>,
 }
 fn writer(o: &Opts) -> io::Result<Option<File>> {
     let Some(path) = &o.write else { return Ok(None) };
@@ -116,13 +114,6 @@ fn receive(mut sock: File, mut consume: impl FnMut(Frame) -> Result<bool>) -> Re
     Ok(())
 }
 fn run(o: Opts) -> Result<()> {
-    if o.selfcheck {
-        selfcheck::run()?;
-        if o.mode.is_some() {
-            tui::selfcheck()?;
-        }
-        return Ok(());
-    }
     if o.mode.is_some() { return tui::run(&o); }
     let Some(iface) = &o.iface else { return selfcheck::run() };
     let mut file = writer(&o)?;
@@ -132,7 +123,7 @@ fn run(o: Opts) -> Result<()> {
     }
     let (mut stats, mut out) = (Stats::default(), io::stdout().lock());
     receive(sock, |frame| {
-        let p = if o.verbose { parse::parse::<true>(&frame.1) } else { parse::parse::<false>(&frame.1) };
+        let p = parse::parse(&frame.1, o.verbose);
         if p.matches(&o) {
             writeln!(out, "{}", if o.verbose { p.layers.join("\n") } else { p.summary(frame.0) })?;
             p.report_error();

@@ -1,7 +1,6 @@
 .DS_Store
 ._*
-__pycache__/
-/rust/target/
+/target/
 
 # Packet captures and analysis results
 /analysis/

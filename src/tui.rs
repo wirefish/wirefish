@@ -23,23 +23,16 @@ use std::{
     time::Duration,
 };
 
-fn read_pcap(data: &[u8]) -> Result<Vec<Frame>> {
+pub(crate) fn read_pcap(data: &[u8]) -> Result<Vec<Frame>> {
     let header = data.get(..24).ok_or("truncated pcap header")?;
-    let (little, nano) = match &header[..4] {
-        [212, 195, 178, 161] => (true, false),
-        [161, 178, 195, 212] => (false, false),
-        [77, 60, 178, 161] => (true, true),
-        [161, 178, 60, 77] => (false, true),
+    let (decode, scale): (fn([u8; 4]) -> u32, u32) = match &header[..4] {
+        [212, 195, 178, 161] => (u32::from_le_bytes, 1000),
+        [161, 178, 195, 212] => (u32::from_be_bytes, 1000),
+        [77, 60, 178, 161] => (u32::from_le_bytes, 1),
+        [161, 178, 60, 77] => (u32::from_be_bytes, 1),
         _ => return Err("unsupported pcap magic".into()),
     };
-    let number = |s: &[u8]| {
-        let bytes = s[..4].try_into().unwrap();
-        if little {
-            u32::from_le_bytes(bytes)
-        } else {
-            u32::from_be_bytes(bytes)
-        }
-    };
+    let number = |s: &[u8]| decode(s[..4].try_into().unwrap());
     if number(&header[20..]) != 1 {
         return Err("Ethernet pcap required".into());
     }
@@ -50,7 +43,6 @@ fn read_pcap(data: &[u8]) -> Result<Vec<Frame>> {
         let n = number(&h[8..]) as usize;
         let raw = data[16..].get(..n).ok_or("truncated pcap payload")?;
         let sub = number(&h[4..]);
-        let scale = if nano { 1 } else { 1000 };
         if sub >= 1_000_000_000 / scale {
             return Err("invalid pcap timestamp".into());
         }
@@ -66,8 +58,12 @@ struct Row {
     raw: Vec<u8>,
 }
 impl Row {
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty() || self.summary.to_ascii_lowercase().contains(query)
+    }
+
     fn details(&self) -> &[String] {
-        self.details.get_or_init(|| parse::<true>(&self.raw).layers)
+        self.details.get_or_init(|| parse(&self.raw, true).layers)
     }
 }
 #[derive(Default)]
@@ -86,8 +82,12 @@ struct View {
 impl View {
     fn add(&mut self, p: Packet, frame: Frame) {
         self.stats.add(&p);
-        let summary = p.summary(frame.0);
-        if self.query.is_empty() || summary.to_ascii_lowercase().contains(&self.query) {
+        let row = Row {
+            summary: p.summary(frame.0),
+            details: OnceCell::new(),
+            raw: frame.1,
+        };
+        if row.matches(&self.query) {
             self.visible.push(self.rows.len());
             if self.follow {
                 self.at = [self.visible.len() - 1, 0, 0];
@@ -96,11 +96,7 @@ impl View {
         if let Some((layer, reason)) = p.error {
             self.notice = format!("{layer}: {reason}");
         }
-        self.rows.push(Row {
-            summary,
-            details: OnceCell::new(),
-            raw: frame.1,
-        });
+        self.rows.push(row);
     }
     fn filter(&mut self, text: String) {
         self.query = text.to_ascii_lowercase();
@@ -108,19 +104,15 @@ impl View {
             .rows
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| {
-                r.summary
-                    .to_ascii_lowercase()
-                    .contains(&self.query)
-                    .then_some(i)
-            })
+            .filter_map(|(i, r)| r.matches(&self.query).then_some(i))
             .collect();
         self.at = [0; 3];
     }
     fn selected(&self) -> Option<&Row> {
         self.visible.get(self.at[0]).map(|&i| &self.rows[i])
     }
-    fn navigate(&mut self, delta: isize, edge: Option<bool>) {
+    fn navigate(&mut self, key: KeyCode, page: usize) {
+        use KeyCode::*;
         let n = match self.focus {
             0 => self.visible.len(),
             1 => self.selected().map_or(0, |r| r.details().len()),
@@ -128,10 +120,15 @@ impl View {
         }
         .saturating_sub(1);
         let pos = &mut self.at[self.focus];
-        *pos = edge.map_or_else(
-            || pos.saturating_add_signed(delta).min(n),
-            |end| if end { n } else { 0 },
-        );
+        *pos = match key {
+            Up | Char('k') => pos.saturating_sub(1),
+            Down | Char('j') => (*pos + 1).min(n),
+            PageUp => pos.saturating_sub(page),
+            PageDown => (*pos + page).min(n),
+            Char('g') | Home => 0,
+            Char('G') | End => n,
+            _ => return,
+        };
         if self.focus == 0 {
             self.follow = false;
             self.at[1..].fill(0);
@@ -282,35 +279,19 @@ fn interact(
             Char('q') | Esc => break,
             Tab => v.focus = (v.focus + 1) % 3,
             Char(c @ '1'..='3') => v.focus = c as usize - '1' as usize,
-            Up | Char('k') => v.navigate(-1, None),
-            Down | Char('j') => v.navigate(1, None),
-            PageUp => v.navigate(-(heights[v.focus] as isize), None),
-            PageDown => v.navigate(heights[v.focus] as isize, None),
-            Char('g') | Home => v.navigate(0, Some(false)),
-            Char('G') | End => v.navigate(0, Some(true)),
             Char('/') => v.editing = Some(v.query.clone()),
             Char('?') => v.help = !v.help,
             Char(' ') if live => {
                 pause.fetch_xor(true, Ordering::Relaxed);
             }
             Char('f') => v.follow = !v.follow,
-            _ => {}
+            key => v.navigate(key, heights[v.focus]),
         }
     }
     Ok(())
 }
 pub fn run(o: &Opts) -> Result<()> {
     let records = if let Some(path) = &o.read {
-        if let Some(out) = &o.write {
-            #[cfg(unix)]
-            if let Ok(dest) = out.metadata() {
-                use std::os::unix::fs::MetadataExt;
-                let src = path.metadata()?;
-                if (dest.dev(), dest.ino()) == (src.dev(), src.ino()) {
-                    return Err("입력과 출력 pcap은 다른 파일이어야 합니다".into());
-                }
-            }
-        }
         read_pcap(&fs::read(path)?)?
     } else if o.iface.is_some() {
         Vec::new()
@@ -325,13 +306,20 @@ pub fn run(o: &Opts) -> Result<()> {
     };
     let (tx, rx) = mpsc::channel();
     let pause = AtomicBool::new(false);
+    let mut accept = |frame: &Frame| -> Result<Option<Packet>> {
+        let p = parse(&frame.1, false);
+        if !p.matches(o) {
+            return Ok(None);
+        }
+        p.report_error();
+        save(&mut file, frame)?;
+        Ok(Some(p))
+    };
+    let limit = o.count.map_or(usize::MAX, |n| n.get());
     for frame in records {
-        let p = parse::<false>(&frame.1);
-        if p.matches(o) {
-            p.report_error();
-            save(&mut file, &frame)?;
+        if let Some(p) = accept(&frame)? {
             view.add(p, frame);
-            if o.count.is_some_and(|n| view.stats.total() >= n.get()) {
+            if view.rows.len() == limit {
                 break;
             }
         }
@@ -341,16 +329,11 @@ pub fn run(o: &Opts) -> Result<()> {
             scope.spawn(|| {
                 let mut count = 0;
                 let result = receive(sock, |frame| {
-                    if !pause.load(Ordering::Relaxed) {
-                        let p = parse::<false>(&frame.1);
-                        if p.matches(o) {
-                            save(&mut file, &frame)?;
-                            p.report_error();
-                            tx.send((p, frame))?;
-                            count += 1;
-                        }
+                    if !pause.load(Ordering::Relaxed) && let Some(p) = accept(&frame)? {
+                        tx.send((p, frame))?;
+                        count += 1;
                     }
-                    Ok(o.count.is_none_or(|n| count < n.get()))
+                    Ok(count < limit)
                 });
                 if result.is_err() {
                     STOP.store(true, Ordering::Relaxed);
@@ -371,20 +354,7 @@ pub fn run(o: &Opts) -> Result<()> {
     println!("{}", view.stats.line());
     Ok(())
 }
-pub fn selfcheck() -> Result<()> {
-    let mut v = View::default();
-    for f in frames() {
-        v.add(parse::<false>(&f.1), f);
-    }
-    v.filter("dns".into());
-    if v.visible.len() != 2 || read_pcap(&[0; 24]).is_ok() {
-        return Err("TUI 자체 점검 실패".into());
-    }
-    println!("TUI 자체 점검 통과");
-    Ok(())
-}
 
-#[cfg(test)]
 #[test]
 fn classic_pcap_variants_and_record_bounds() {
     for little in [true, false] {
@@ -427,12 +397,12 @@ fn classic_pcap_variants_and_record_bounds() {
 fn details_are_cached_only_for_opened_rows() {
     let mut view = View::default();
     for frame in frames() {
-        view.add(parse::<false>(&frame.1), frame);
+        view.add(parse(&frame.1, false), frame);
     }
     view.filter("DNS".into());
     assert!(view.rows.iter().all(|row| row.details.get().is_none()));
     let row = view.selected().unwrap();
-    assert_eq!(row.details(), parse::<true>(&row.raw).layers);
+    assert_eq!(row.details(), parse(&row.raw, true).layers);
     assert_eq!(
         view.rows
             .iter()
@@ -440,4 +410,22 @@ fn details_are_cached_only_for_opened_rows() {
             .count(),
         1
     );
+}
+
+#[test]
+fn filtered_rows_follow_until_manual_navigation() {
+    let mut view = View { follow: true, ..View::default() };
+    view.filter("DnS".into());
+    for frame in frames() {
+        view.add(parse(&frame.1, false), frame);
+    }
+    assert_eq!(view.visible, [2, 3]);
+    assert_eq!(view.at[0], 1);
+    view.navigate(KeyCode::Home, 10);
+    assert!(!view.follow);
+    assert_eq!(view.at[0], 0);
+    view.navigate(KeyCode::PageDown, 10);
+    assert_eq!(view.at[0], 1);
+    view.filter(String::new());
+    assert_eq!(view.visible.len(), view.rows.len());
 }
